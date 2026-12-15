@@ -116,11 +116,15 @@ PBRT_CPU_GPU inline Float LinearPDF(Float x, Float a, Float b) {
     DCHECK(a >= 0 && b >= 0);
     if (x < 0 || x > 1)
         return 0;
+    if (a + b == 0)
+        return 1;
     return 2 * Lerp(x, a, b) / (a + b);
 }
 
 PBRT_CPU_GPU inline Float SampleLinear(Float u, Float a, Float b) {
     DCHECK(a >= 0 && b >= 0);
+    if (a + b == 0)
+        return std::min(u, OneMinusEpsilon);
     if (u == 0 && a == 0)
         return 0;
     Float x = u * (a + b) / (a + std::sqrt(Lerp(u, Sqr(a), Sqr(b))));
@@ -128,6 +132,9 @@ PBRT_CPU_GPU inline Float SampleLinear(Float u, Float a, Float b) {
 }
 
 PBRT_CPU_GPU inline Float InvertLinearSample(Float x, Float a, Float b) {
+    DCHECK(a >= 0 && b >= 0);
+    if (a + b == 0)
+        return x;
     return x * (a * (2 - x) + b * x) / (a + b);
 }
 
@@ -145,6 +152,8 @@ PBRT_CPU_GPU inline Float BilinearPDF(Point2f p, pstd::span<const Float> w) {
 
 PBRT_CPU_GPU inline Point2f SampleBilinear(Point2f u, pstd::span<const Float> w) {
     DCHECK_EQ(4, w.size());
+    if (w[0] + w[1] + w[2] + w[3] == 0)
+        return {std::min(u.x, OneMinusEpsilon), std::min(u.y, OneMinusEpsilon)};
     Point2f p;
     // Sample $y$ for bilinear marginal distribution
     p.y = SampleLinear(u[1], w[0] + w[1], w[2] + w[3]);
@@ -156,6 +165,9 @@ PBRT_CPU_GPU inline Point2f SampleBilinear(Point2f u, pstd::span<const Float> w)
 }
 
 PBRT_CPU_GPU inline Point2f InvertBilinearSample(Point2f p, pstd::span<const Float> w) {
+    DCHECK_EQ(4, w.size());
+    if (w[0] + w[1] + w[2] + w[3] == 0)
+        return p;
     return {InvertLinearSample(p.x, Lerp(p.y, w[0], w[2]), Lerp(p.y, w[1], w[3])),
             InvertLinearSample(p.y, w[0] + w[1], w[2] + w[3])};
 }

@@ -138,6 +138,47 @@ TEST(Sampling, InvertUniformDiskConcentric) {
     }
 }
 
+TEST(Sampling, LinearAndBilinearZeroWeights) {
+    // Zero-weight linear sampling falls back to uniform [0, 1).
+    EXPECT_EQ(1.f, LinearPDF(0.25f, 0.f, 0.f));
+    EXPECT_FLOAT_EQ(0.25f, SampleLinear(0.25f, 0.f, 0.f));
+    EXPECT_FLOAT_EQ(0.25f, InvertLinearSample(0.25f, 0.f, 0.f));
+    EXPECT_FALSE(IsNaN(SampleLinear(0.f, 0.f, 0.f)));
+    EXPECT_FALSE(IsNaN(SampleLinear(1.f, 0.f, 0.f)));
+
+    // All-zero bilinear weights fall back to uniform [0, 1)^2.
+    Float zeros[4] = {0.f, 0.f, 0.f, 0.f};
+    for (Point2f u : {Point2f(0.f, 0.f), Point2f(0.3f, 0.7f), Point2f(0.99f, 0.01f)}) {
+        Point2f p = SampleBilinear(u, zeros);
+        EXPECT_FALSE(IsNaN(p.x));
+        EXPECT_FALSE(IsNaN(p.y));
+        EXPECT_FLOAT_EQ(u.x, p.x);
+        EXPECT_FLOAT_EQ(u.y, p.y);
+        EXPECT_EQ(1.f, BilinearPDF(p, zeros));
+
+        Point2f up = InvertBilinearSample(p, zeros);
+        EXPECT_FALSE(IsNaN(up.x));
+        EXPECT_FALSE(IsNaN(up.y));
+        EXPECT_FLOAT_EQ(u.x, up.x);
+        EXPECT_FLOAT_EQ(u.y, up.y);
+    }
+
+    // Degenerate zero-weight edge: w = {0, 0, 1, 1} at u.y = 0 yields p.y = 0,
+    // making the conditional x-weights (0, 0).
+    Float edgeZero[4] = {0.f, 0.f, 1.f, 1.f};
+    Point2f pe = SampleBilinear(Point2f(0.4f, 0.f), edgeZero);
+    EXPECT_FALSE(IsNaN(pe.x));
+    EXPECT_FALSE(IsNaN(pe.y));
+    EXPECT_FLOAT_EQ(0.4f, pe.x);
+    EXPECT_FLOAT_EQ(0.f, pe.y);
+
+    Point2f upe = InvertBilinearSample(pe, edgeZero);
+    EXPECT_FALSE(IsNaN(upe.x));
+    EXPECT_FALSE(IsNaN(upe.y));
+    EXPECT_FLOAT_EQ(0.4f, upe.x);
+    EXPECT_FLOAT_EQ(0.f, upe.y);
+}
+
 TEST(LowDiscrepancy, RadicalInverse) {
     for (int a = 0; a < 1024; ++a) {
         EXPECT_EQ(ReverseBits32(a) * 2.3283064365386963e-10f, RadicalInverse(0, a));
