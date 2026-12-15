@@ -490,3 +490,28 @@ TEST(BilinearPatch, Offset) {
         }
     }
 }
+
+TEST(Curve, CylinderNormalOrientation) {
+    Transform identity;
+    Point3f cp[4] = {Point3f(-10, 0, 0), Point3f(-3, 0, 0), Point3f(3, 0, 0),
+                     Point3f(10, 0, 0)};
+    CurveCommon common({cp, 4}, 2.f, 2.f, CurveType::Cylinder, {}, &identity, &identity,
+                       false);
+    Curve curve(&common, 0.f, 1.f);
+
+    // Hit upper half (y = +0.5) from +z: normal facing camera must tilt toward +y.
+    Ray rTop(Point3f(0, 0.5f, 10), Vector3f(0, 0, -1));
+    auto siTop = curve.Intersect(rTop, Infinity);
+    ASSERT_TRUE(siTop.has_value());
+    Normal3f nTop = FaceForward(siTop->intr.shading.n, -rTop.d);
+    EXPECT_GT(nTop.y, 0.25f);
+    EXPECT_GT(nTop.z, 0.f);
+
+    // Hit lower half (y = -0.5) from +z: normal facing camera must tilt toward -y.
+    Ray rBot(Point3f(0, -0.5f, 10), Vector3f(0, 0, -1));
+    auto siBot = curve.Intersect(rBot, Infinity);
+    ASSERT_TRUE(siBot.has_value());
+    Normal3f nBot = FaceForward(siBot->intr.shading.n, -rBot.d);
+    EXPECT_LT(nBot.y, -0.25f);
+    EXPECT_GT(nBot.z, 0.f);
+}
