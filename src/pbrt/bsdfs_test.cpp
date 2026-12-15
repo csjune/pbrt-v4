@@ -818,3 +818,32 @@ TEST(Hair, SamplingConsistency) {
             EXPECT_LT(err, 0.05);
         }
 }
+
+TEST(LayeredBxDF, CoatedDiffuseMISConsistency) {
+    RNG rng(1337);
+    TrowbridgeReitzDistribution distrib(0.25f, 0.25f);
+    CoatedDiffuseBxDF bxdf(DielectricBxDF(2.0f, distrib),
+                           DiffuseBxDF(SampledSpectrum(0.8f)), 0.01f,
+                           SampledSpectrum(0.f), 0.f, 10, 1);
+
+    Vector3f wo = Normalize(Vector3f(0.3f, 0.2f, 0.9f));
+    const int nSamples = 100000;
+    double estSample = 0.0;
+    double estEval = 0.0;
+    for (int i = 0; i < nSamples; ++i) {
+        Float uc = rng.Uniform<Float>();
+        Point2f u(rng.Uniform<Float>(), rng.Uniform<Float>());
+        pstd::optional<BSDFSample> bs = bxdf.Sample_f(
+            wo, uc, u, TransportMode::Radiance, BxDFReflTransFlags::All);
+        if (bs && bs->pdf > 0)
+            estSample += bs->f[0] * AbsCosTheta(bs->wi) / bs->pdf;
+
+        Vector3f wi = SampleCosineHemisphere(
+            Point2f(rng.Uniform<Float>(), rng.Uniform<Float>()));
+        Float pdf = CosineHemispherePDF(AbsCosTheta(wi));
+        estEval += bxdf.f(wo, wi, TransportMode::Radiance)[0] * AbsCosTheta(wi) / pdf;
+    }
+    estSample /= nSamples;
+    estEval /= nSamples;
+    EXPECT_NEAR(estEval, estSample, 0.02 * estSample);
+}
