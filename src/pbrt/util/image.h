@@ -259,6 +259,8 @@ class Image {
 
         switch (format) {
         case PixelFormat::U256: {  // Return _U256_-encoded pixel channel value
+            if (c == alphaChannel)
+                return p8[PixelOffset(p) + c] / Float(255);
             Float r;
             encoding.ToLinear({&p8[PixelOffset(p) + c], 1}, {&r, 1});
             return r;
@@ -410,12 +412,22 @@ class Image {
     bool WriteQOI(const std::string &name, const ImageMetadata &metadata) const;
 
     std::unique_ptr<uint8_t[]> QuantizePixelsToU256(int *nOutOfGamut) const;
+    void initAlphaChannel() {
+        alphaChannel = -1;
+        for (int i = 0; i < int(channelNames.size()); ++i) {
+            if (channelNames[i] == "A") {
+                alphaChannel = i;
+                break;
+            }
+        }
+    }
 
     // Image Private Members
     PixelFormat format;
     Point2i resolution;
     pstd::vector<std::string> channelNames;
     ColorEncoding encoding = nullptr;
+    int alphaChannel = -1;
     pstd::vector<uint8_t> p8;
     pstd::vector<Half> p16;
     pstd::vector<float> p32;
@@ -433,7 +445,10 @@ inline void Image::SetChannel(Point2i p, int c, Float value) {
 
     switch (format) {
     case PixelFormat::U256:
-        encoding.FromLinear({&value, 1}, {&p8[PixelOffset(p) + c], 1});
+        if (c == alphaChannel)
+            p8[PixelOffset(p) + c] = uint8_t(Clamp(value * 255.f + 0.5f, 0, 255));
+        else
+            encoding.FromLinear({&value, 1}, {&p8[PixelOffset(p) + c], 1});
         break;
     case PixelFormat::Half:
         p16[PixelOffset(p) + c] = Half(value);

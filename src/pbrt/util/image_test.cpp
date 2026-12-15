@@ -597,10 +597,12 @@ TEST(Image, QoiRgbaIO) {
     for (int y = 0; y < res[1]; ++y)
         for (int x = 0; x < res[0]; ++x) {
             ImageChannelValues v = image.GetChannels({x, y}, desc);
-            for (int c = 0; c < 4; ++c)
-                EXPECT_EQ(SRGB8ToLinear(rgbPixels[c + 4 * (y * res[0] + x)]), v[c])
-                    << " x " << x << ", y " << y << ", c " << c << ", orig "
-                    << rgbPixels[c + 4 * (y * res[0] + x)];
+            for (int c = 0; c < 4; ++c) {
+                uint8_t raw = rgbPixels[c + 4 * (y * res[0] + x)];
+                Float expected = (c == 0) ? (raw / 255.f) : SRGB8ToLinear(raw);
+                EXPECT_EQ(expected, v[c])
+                    << " x " << x << ", y " << y << ", c " << c << ", orig " << int(raw);
+            }
         }
 
     EXPECT_TRUE(RemoveFile("test-rgba.qoi"));
@@ -814,4 +816,56 @@ TEST(ImageIO, RoundTripPNG) {
 
 TEST(ImageIO, RoundTripQOI) {
     TestRoundTrip("out.qoi");
+}
+
+TEST(ImageIO, RGBAAlphaLinear) {
+    Point2i res(4, 4);
+    pstd::vector<uint8_t> raw(size_t(4 * res.x * res.y), uint8_t(128));
+    Image img(raw, res, {"R", "G", "B", "A"}, ColorEncoding::sRGB);
+
+    // R, G, B use sRGB decoding; alpha channel "A" remains linear.
+    Float expectedRGB = SRGB8ToLinear(128);
+    Float expectedA = 128.f / 255.f;
+    EXPECT_NEAR(img.GetChannel({0, 0}, 0), expectedRGB, 1e-5f);
+    EXPECT_NEAR(img.GetChannel({0, 0}, 3), expectedA, 1e-5f);
+
+    ImageChannelValues all = img.GetChannels({1, 2});
+    EXPECT_NEAR(all[0], expectedRGB, 1e-5f);
+    EXPECT_NEAR(all[3], expectedA, 1e-5f);
+
+    ImageChannelDesc aDesc = img.GetChannelDesc({"A"});
+    ASSERT_TRUE((bool)aDesc);
+    EXPECT_NEAR(img.GetChannels({1, 2}, aDesc)[0], expectedA, 1e-5f);
+
+    Image aOnly = img.SelectChannels(aDesc);
+    EXPECT_NEAR(aOnly.GetChannel({1, 2}, 0), expectedA, 1e-5f);
+
+    std::vector<float> rect(4 * res.x * res.y);
+    img.CopyRectOut({{0, 0}, res}, rect);
+    EXPECT_NEAR(rect[0], expectedRGB, 1e-5f);
+    EXPECT_NEAR(rect[3], expectedA, 1e-5f);
+
+    pstd::vector<Image> pyr = Image::GeneratePyramid(img, WrapMode::Repeat);
+    ASSERT_GE(pyr.size(), 2u);
+    EXPECT_NEAR(pyr.back().GetChannel({0, 0}, 0), expectedRGB, 1e-2f);
+    EXPECT_NEAR(pyr.back().GetChannel({0, 0}, 3), expectedA, 1e-2f);
+
+    // Float RGBA round-trip through PNG and QOI preserves linear alpha.
+    // Use >256 unique colors so lodepng writes LCT_RGBA rather than LCT_PALETTE.
+    Point2i rtRes(20, 20);
+    Image fimg(PixelFormat::Float, rtRes, {"R", "G", "B", "A"});
+    for (int y = 0; y < rtRes.y; ++y)
+        for (int x = 0; x < rtRes.x; ++x)
+            fimg.SetChannels({x, y}, {Float(x) / (rtRes.x - 1),
+                                      Float(y) / (rtRes.y - 1), 0.75f, 0.5f});
+
+    for (const char *fn : {"rgba_alpha_linear.png", "rgba_alpha_linear.qoi"}) {
+        std::string path = inTestDir(fn);
+        ASSERT_TRUE(fimg.Write(path));
+        ImageAndMetadata rd = Image::Read(path);
+        ASSERT_EQ(rd.image.NChannels(), 4);
+        EXPECT_NEAR(rd.image.GetChannel({10, 10}, 0), 10.f / 19.f, 0.02f);
+        EXPECT_NEAR(rd.image.GetChannel({10, 10}, 3), 0.5f, 0.01f);
+        EXPECT_TRUE(RemoveFile(path.c_str()));
+    }
 }

@@ -401,6 +401,7 @@ Image::Image(PixelFormat format, Point2i resolution,
         p32.resize(NChannels() * size_t(resolution[0]) * size_t(resolution[1]));
     else
         LOG_FATAL("Unhandled format in Image::Image()");
+    initAlphaChannel();
 }
 
 ImageChannelDesc Image::GetChannelDesc(
@@ -430,8 +431,12 @@ ImageChannelValues Image::GetChannels(Point2i p, const ImageChannelDesc &desc,
     size_t pixelOffset = PixelOffset(p);
     switch (format) {
     case PixelFormat::U256: {
-        for (int i = 0; i < desc.offset.size(); ++i)
-            encoding.ToLinear({&p8[pixelOffset + desc.offset[i]], 1}, {&cv[i], 1});
+        for (int i = 0; i < desc.offset.size(); ++i) {
+            if (desc.offset[i] == alphaChannel)
+                cv[i] = p8[pixelOffset + desc.offset[i]] / Float(255);
+            else
+                encoding.ToLinear({&p8[pixelOffset + desc.offset[i]], 1}, {&cv[i], 1});
+        }
         break;
     }
     case PixelFormat::Half: {
@@ -466,6 +471,7 @@ Image::Image(pstd::vector<uint8_t> p8c, Point2i resolution,
       encoding(encoding),
       p8(std::move(p8c)) {
     CHECK_EQ(p8.size(), NChannels() * resolution[0] * resolution[1]);
+    initAlphaChannel();
 }
 
 Image::Image(pstd::vector<Half> p16c, Point2i resolution,
@@ -476,6 +482,7 @@ Image::Image(pstd::vector<Half> p16c, Point2i resolution,
       p16(std::move(p16c)) {
     CHECK_EQ(p16.size(), NChannels() * resolution[0] * resolution[1]);
     CHECK(Is16Bit(format));
+    initAlphaChannel();
 }
 
 Image::Image(pstd::vector<float> p32c, Point2i resolution,
@@ -486,6 +493,7 @@ Image::Image(pstd::vector<float> p32c, Point2i resolution,
       p32(std::move(p32c)) {
     CHECK_EQ(p32.size(), NChannels() * resolution[0] * resolution[1]);
     CHECK(Is32Bit(format));
+    initAlphaChannel();
 }
 
 Image Image::ConvertToFormat(PixelFormat newFormat, ColorEncoding encoding) const {
@@ -510,6 +518,8 @@ ImageChannelValues Image::GetChannels(Point2i p, WrapMode2D wrapMode) const {
     case PixelFormat::U256: {
         encoding.ToLinear({&p8[pixelOffset], size_t(NChannels())},
                           {&cv[0], size_t(NChannels())});
+        if (alphaChannel >= 0)
+            cv[alphaChannel] = p8[pixelOffset + alphaChannel] / Float(255);
         break;
     }
     case PixelFormat::Half: {
@@ -663,30 +673,43 @@ void Image::CopyRectOut(const Bounds2i &extent, pstd::span<float> buf,
     case PixelFormat::U256:
         if (Intersect(extent, Bounds2i({0, 0}, resolution)) == extent) {
             // All in bounds
-            size_t count = NChannels() * (extent.pMax.x - extent.pMin.x);
+            int nc = NChannels();
+            size_t count = nc * (extent.pMax.x - extent.pMin.x);
             for (int y = extent.pMin.y; y < extent.pMax.y; ++y) {
                 // Convert scanlines all at once.
                 size_t offset = PixelOffset({extent.pMin.x, y});
 #ifdef PBRT_FLOAT_AS_DOUBLE
-                for (int i = 0; i < count; ++i) {
-                    Float v;
-                    encoding.ToLinear({&p8[offset + i], 1}, {&v, 1});
-                    *bufIter++ = v;
+                for (size_t i = 0; i < count; ++i) {
+                    if (alphaChannel >= 0 && int(i % nc) == alphaChannel)
+                        *bufIter++ = p8[offset + i] / 255.f;
+                    else {
+                        Float v;
+                        encoding.ToLinear({&p8[offset + i], 1}, {&v, 1});
+                        *bufIter++ = v;
+                    }
                 }
 #else
                 encoding.ToLinear({&p8[offset], count}, {&*bufIter, count});
+                if (alphaChannel >= 0)
+                    for (size_t i = alphaChannel; i < count; i += nc)
+                        bufIter[i] = p8[offset + i] / 255.f;
                 bufIter += count;
 #endif
             }
         } else {
-            ForExtent(extent, wrapMode, *this, [&bufIter, this](int offset) {
+            int nc = NChannels();
+            ForExtent(extent, wrapMode, *this, [&bufIter, nc, this](int offset) {
+                if (alphaChannel >= 0 && (offset % nc) == alphaChannel) {
+                    *bufIter = p8[offset] / 255.f;
+                } else {
 #ifdef PBRT_FLOAT_AS_DOUBLE
-                Float v;
-                encoding.ToLinear({&p8[offset], 1}, {&v, 1});
-                *bufIter = v;
+                    Float v;
+                    encoding.ToLinear({&p8[offset], 1}, {&v, 1});
+                    *bufIter = v;
 #else
-                encoding.ToLinear({&p8[offset], 1}, {&*bufIter, 1});
+                    encoding.ToLinear({&p8[offset], 1}, {&*bufIter, 1});
 #endif
+                }
                 ++bufIter;
             });
         }
@@ -715,25 +738,37 @@ void Image::CopyRectIn(const Bounds2i &extent, pstd::span<const float> buf) {
     case PixelFormat::U256:
         if (Intersect(extent, Bounds2i({0, 0}, resolution)) == extent) {
             // All in bounds
-            size_t count = NChannels() * (extent.pMax.x - extent.pMin.x);
+            int nc = NChannels();
+            size_t count = nc * (extent.pMax.x - extent.pMin.x);
             for (int y = extent.pMin.y; y < extent.pMax.y; ++y) {
                 // Convert scanlines all at once.
                 size_t offset = PixelOffset({extent.pMin.x, y});
 #ifdef PBRT_FLOAT_AS_DOUBLE
-                for (int i = 0; i < count; ++i) {
+                for (size_t i = 0; i < count; ++i) {
                     Float v = *bufIter++;
-                    encoding.FromLinear({&v, 1}, {&p8[offset + i], 1});
+                    if (alphaChannel >= 0 && int(i % nc) == alphaChannel)
+                        p8[offset + i] = uint8_t(Clamp(v * 255.f + 0.5f, 0, 255));
+                    else
+                        encoding.FromLinear({&v, 1}, {&p8[offset + i], 1});
                 }
 #else
                 encoding.FromLinear({&*bufIter, count}, {&p8[offset], count});
+                if (alphaChannel >= 0)
+                    for (size_t i = alphaChannel; i < count; i += nc)
+                        p8[offset + i] = uint8_t(Clamp(bufIter[i] * 255.f + 0.5f, 0, 255));
                 bufIter += count;
 #endif
             }
-        } else
-            ForExtent(extent, WrapMode::Clamp, *this, [&bufIter, this](int offset) {
+        } else {
+            int nc = NChannels();
+            ForExtent(extent, WrapMode::Clamp, *this, [&bufIter, nc, this](int offset) {
                 Float v = *bufIter++;
-                encoding.FromLinear({&v, 1}, {&p8[offset], 1});
+                if (alphaChannel >= 0 && (offset % nc) == alphaChannel)
+                    p8[offset] = uint8_t(Clamp(v * 255.f + 0.5f, 0, 255));
+                else
+                    encoding.FromLinear({&v, 1}, {&p8[offset], 1});
             });
+        }
         break;
 
     case PixelFormat::Half:
@@ -1328,10 +1363,10 @@ static ImageAndMetadata ReadPNG(const std::string &name, Allocator alloc,
                             (((int)bufIter[2] << 8) + (int)bufIter[3]) / 65535.f,
                             (((int)bufIter[4] << 8) + (int)bufIter[5]) / 65535.f,
                             (((int)bufIter[6] << 8) + (int)bufIter[7]) / 65535.f};
-                        for (int c = 0; c < 4; ++c) {
+                        for (int c = 0; c < 3; ++c)
                             rgba[c] = encoding.ToFloatLinear(rgba[c]);
+                        for (int c = 0; c < 4; ++c)
                             image.SetChannel(Point2i(x, y), c, rgba[c]);
-                        }
                     }
                 DCHECK(bufIter == buf.end());
             } else {
@@ -1436,7 +1471,12 @@ std::unique_ptr<uint8_t[]> Image::QuantizePixelsToU256(int *nOutOfGamut) const {
                 Float v = GetChannel({x, y}, c);
                 if (v < 0 || v > 1)
                     ++(*nOutOfGamut);
-                u256[NChannels() * (y * resolution.x + x) + c] = LinearToSRGB8(v, dither);
+                if (c == alphaChannel)
+                    u256[NChannels() * (y * resolution.x + x) + c] =
+                        uint8_t(Clamp(pstd::round(255.f * v + dither), 0, 255));
+                else
+                    u256[NChannels() * (y * resolution.x + x) + c] =
+                        LinearToSRGB8(v, dither);
             }
     return u256;
 }
