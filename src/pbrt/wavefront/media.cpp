@@ -74,12 +74,14 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                     // (without scaling) at absorption events.
                     if (w.depth < maxDepth && mp.Le) {
                         Float pr = sigma_maj[0] * T_maj[0];
-                        SampledSpectrum r_e = r_u * sigma_maj * T_maj / pr;
+                        if (pr > 0) {
+                            SampledSpectrum r_e = r_u * sigma_maj * T_maj / pr;
 
-                        // Update _L_ for medium emission
-                        if (r_e)
-                            L += beta * mp.sigma_a * T_maj * mp.Le /
-                                 (pr * r_e.Average());
+                            // Update _L_ for medium emission
+                            if (r_e)
+                                L += beta * mp.sigma_a * T_maj * mp.Le /
+                                     (pr * r_e.Average());
+                        }
                     }
 
                     // Compute probabilities for each type of scattering.
@@ -102,6 +104,10 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                         // Scattering.
                         PBRT_DBG("scattered\n");
                         Float pr = T_maj[0] * mp.sigma_s[0];
+                        if (pr == 0) {
+                            beta = SampledSpectrum(0.f);
+                            return false;
+                        }
                         beta *= T_maj * mp.sigma_s / pr;
                         r_u *= T_maj * mp.sigma_s / pr;
 
@@ -127,9 +133,11 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                             ClampZero(sigma_maj - mp.sigma_a - mp.sigma_s);
 
                         Float pr = T_maj[0] * sigma_n[0];
-                        beta *= T_maj * sigma_n / pr;
-                        if (pr == 0)
+                        if (pr == 0) {
                             beta = SampledSpectrum(0.f);
+                            return false;
+                        }
+                        beta *= T_maj * sigma_n / pr;
                         r_u *= T_maj * sigma_n / pr;
                         r_l *= T_maj * sigma_maj / pr;
 
@@ -139,9 +147,13 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                     }
                 });
             if (!scattered && beta) {
-                beta *= T_maj / T_maj[0];
-                r_u *= T_maj / T_maj[0];
-                r_l *= T_maj / T_maj[0];
+                if (T_maj[0] == 0)
+                    beta = SampledSpectrum(0.f);
+                else {
+                    beta *= T_maj / T_maj[0];
+                    r_u *= T_maj / T_maj[0];
+                    r_l *= T_maj / T_maj[0];
+                }
             }
 
             PBRT_DBG("Post ray medium sample L %f %f %f %f beta %f %f %f %f\n", L[0],

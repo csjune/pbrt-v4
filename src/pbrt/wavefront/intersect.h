@@ -206,6 +206,10 @@ inline PBRT_CPU_GPU void TraceTransmittance(ShadowRayWorkItem sr,
 
                     // ratio-tracking: only evaluate null scattering
                     Float pr = T_maj[0] * sigma_maj[0];
+                    if (pr == 0) {
+                        T_ray = SampledSpectrum(0.f);
+                        return false;
+                    }
                     T_ray *= T_maj * sigma_n / pr;
                     r_l *= T_maj * sigma_maj / pr;
                     r_u *= T_maj * sigma_n / pr;
@@ -235,9 +239,13 @@ inline PBRT_CPU_GPU void TraceTransmittance(ShadowRayWorkItem sr,
 
                     return true;
                 });
-            T_ray *= T_maj / T_maj[0];
-            r_l *= T_maj / T_maj[0];
-            r_u *= T_maj / T_maj[0];
+            if (T_maj[0] == 0)
+                T_ray = SampledSpectrum(0.f);
+            else {
+                T_ray *= T_maj / T_maj[0];
+                r_l *= T_maj / T_maj[0];
+                r_u *= T_maj / T_maj[0];
+            }
         }
 
         if (!result.hit || !T_ray)

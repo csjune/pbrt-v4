@@ -343,6 +343,10 @@ SampledSpectrum Integrator::Tr(const Interaction &p0, const Interaction &p1,
 
                                 // ratio-tracking: only evaluate null scattering
                                 Float pr = T_maj[0] * sigma_maj[0];
+                                if (pr == 0) {
+                                    Tr = SampledSpectrum(0.f);
+                                    return false;
+                                }
                                 Tr *= T_maj * sigma_n / pr;
                                 inv_w *= T_maj * sigma_maj / pr;
 
@@ -351,8 +355,14 @@ SampledSpectrum Integrator::Tr(const Interaction &p0, const Interaction &p1,
 
                                 return true;
                             });
-            Tr *= T_maj / T_maj[0];
-            inv_w *= T_maj / T_maj[0];
+            if (T_maj[0] == 0)
+                Tr = SampledSpectrum(0.f);
+            else {
+                Tr *= T_maj / T_maj[0];
+                inv_w *= T_maj / T_maj[0];
+            }
+            if (!Tr || !inv_w)
+                return SampledSpectrum(0.f);
         }
 
         // Generate next ray segment or return final transmittance
@@ -990,14 +1000,16 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
                     if (depth < maxDepth && mp.Le) {
                         // Compute $\beta'$ at new path vertex
                         Float pdf = sigma_maj[0] * T_maj[0];
-                        SampledSpectrum betap = beta * T_maj / pdf;
+                        if (pdf > 0) {
+                            SampledSpectrum betap = beta * T_maj / pdf;
 
-                        // Compute rescaled path probability for absorption at path vertex
-                        SampledSpectrum r_e = r_u * sigma_maj * T_maj / pdf;
+                            // Compute rescaled path probability for absorption at path vertex
+                            SampledSpectrum r_e = r_u * sigma_maj * T_maj / pdf;
 
-                        // Update _L_ for medium emission
-                        if (r_e)
-                            L += betap * mp.sigma_a * mp.Le / r_e.Average();
+                            // Update _L_ for medium emission
+                            if (r_e)
+                                L += betap * mp.sigma_a * mp.Le / r_e.Average();
+                        }
                     }
 
                     // Compute medium event probabilities for interaction
@@ -1024,6 +1036,10 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
 
                         // Update _beta_ and _r_u_ for real-scattering event
                         Float pdf = T_maj[0] * mp.sigma_s[0];
+                        if (pdf == 0) {
+                            terminated = true;
+                            return false;
+                        }
                         beta *= T_maj * mp.sigma_s / pdf;
                         r_u *= T_maj * mp.sigma_s / pdf;
 
@@ -1058,9 +1074,11 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
                         SampledSpectrum sigma_n =
                             ClampZero(sigma_maj - mp.sigma_a - mp.sigma_s);
                         Float pdf = T_maj[0] * sigma_n[0];
-                        beta *= T_maj * sigma_n / pdf;
-                        if (pdf == 0)
+                        if (pdf == 0) {
                             beta = SampledSpectrum(0.f);
+                            return false;
+                        }
+                        beta *= T_maj * sigma_n / pdf;
                         r_u *= T_maj * sigma_n / pdf;
                         r_l *= T_maj * sigma_maj / pdf;
                         return beta && r_u;
@@ -1072,6 +1090,8 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
             if (scattered)
                 continue;
 
+            if (T_maj[0] == 0)
+                return L;
             beta *= T_maj / T_maj[0];
             r_u *= T_maj / T_maj[0];
             r_l *= T_maj / T_maj[0];
@@ -1347,6 +1367,10 @@ SampledSpectrum VolPathIntegrator::SampleLd(const Interaction &intr, const BSDF 
                                 SampledSpectrum sigma_n =
                                     ClampZero(sigma_maj - mp.sigma_a - mp.sigma_s);
                                 Float pdf = T_maj[0] * sigma_maj[0];
+                                if (pdf == 0) {
+                                    T_ray = SampledSpectrum(0.f);
+                                    return false;
+                                }
                                 T_ray *= T_maj * sigma_n / pdf;
                                 r_l *= T_maj * sigma_maj / pdf;
                                 r_u *= T_maj * sigma_n / pdf;
@@ -1367,9 +1391,13 @@ SampledSpectrum VolPathIntegrator::SampleLd(const Interaction &intr, const BSDF 
                                 return true;
                             });
             // Update transmittance estimate for final segment
-            T_ray *= T_maj / T_maj[0];
-            r_l *= T_maj / T_maj[0];
-            r_u *= T_maj / T_maj[0];
+            if (T_maj[0] == 0)
+                T_ray = SampledSpectrum(0.f);
+            else {
+                T_ray *= T_maj / T_maj[0];
+                r_l *= T_maj / T_maj[0];
+                r_u *= T_maj / T_maj[0];
+            }
         }
 
         // Generate next ray segment or return final transmittance
@@ -2005,7 +2033,12 @@ int RandomWalk(const Integrator &integrator, SampledWavelengths &lambda,
 
                     } else if (mode == 1) {
                         // Handle scattering for _RandomWalk()_ ray
-                        beta *= T_maj * mp.sigma_s / (T_maj[0] * mp.sigma_s[0]);
+                        Float pdf = T_maj[0] * mp.sigma_s[0];
+                        if (pdf == 0) {
+                            terminated = true;
+                            return false;
+                        }
+                        beta *= T_maj * mp.sigma_s / pdf;
                         // Record medium interaction in _path_ and compute forward density
                         MediumInteraction intr(p, -ray.d, ray.time, ray.medium, mp.phase);
                         vertex = Vertex::CreateMedium(intr, beta, pdfFwd, prev);
@@ -2038,19 +2071,24 @@ int RandomWalk(const Integrator &integrator, SampledWavelengths &lambda,
                         SampledSpectrum sigma_n =
                             ClampZero(sigma_maj - mp.sigma_a - mp.sigma_s);
                         Float pdf = T_maj[0] * sigma_n[0];
-                        if (pdf == 0)
+                        if (pdf == 0) {
                             beta = SampledSpectrum(0.f);
-                        else
-                            beta *= T_maj * sigma_n / pdf;
+                            return false;
+                        }
+                        beta *= T_maj * sigma_n / pdf;
                         return bool(beta);
                     }
                 });
             // Update _beta_ for medium transmittance
-            if (!scattered)
-                beta *= T_maj / T_maj[0];
+            if (!scattered) {
+                if (T_maj[0] == 0)
+                    beta = SampledSpectrum(0.f);
+                else
+                    beta *= T_maj / T_maj[0];
+            }
         }
 
-        if (terminated)
+        if (terminated || !beta)
             return bounces;
         if (scattered)
             continue;
