@@ -6,10 +6,12 @@
 
 #include <pbrt/parser.h>
 #include <pbrt/pbrt.h>
+#include <pbrt/util/mesh.h>
 #include <pbrt/util/pstd.h>
 
 #include <fstream>
 #include <initializer_list>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -143,4 +145,166 @@ Integrator "deep" "float density" [ 2 2.66612 -5e-51]
     }
 
     EXPECT_EQ(0, remove(filename.c_str()));
+}
+
+TEST(Parser, EmptyFile) {
+    std::string filename = inTestDir("test_empty.tok");
+    {
+        std::ofstream out(filename);
+        ASSERT_TRUE(out.good());
+    }
+
+    auto err = [](const char *err, const FileLoc *) {
+        EXPECT_TRUE(false) << "Unexpected error: " << err;
+    };
+    {
+        auto t = Tokenizer::CreateFromFile(filename, err);
+        ASSERT_TRUE(t.get() != nullptr);
+        checkTokens(t.get(), {});
+    }
+
+    EXPECT_EQ(0, remove(filename.c_str()));
+}
+
+TEST(Parser, ParseIntMinValue) {
+    struct IntCaptureTarget : public ParserTarget {
+        std::vector<int> capturedInts;
+        std::vector<Float> capturedFloats;
+        void Scale(Float, Float, Float, FileLoc) override {}
+        void Shape(const std::string &, ParsedParameterVector, FileLoc) override {}
+        void Option(const std::string &, const std::string &, FileLoc) override {}
+        void Identity(FileLoc) override {}
+        void Translate(Float, Float, Float, FileLoc) override {}
+        void Rotate(Float, Float, Float, Float, FileLoc) override {}
+        void LookAt(Float, Float, Float, Float, Float, Float, Float, Float, Float,
+                    FileLoc) override {}
+        void ConcatTransform(Float[16], FileLoc) override {}
+        void Transform(Float[16], FileLoc) override {}
+        void CoordinateSystem(const std::string &, FileLoc) override {}
+        void CoordSysTransform(const std::string &, FileLoc) override {}
+        void ActiveTransformAll(FileLoc) override {}
+        void ActiveTransformEndTime(FileLoc) override {}
+        void ActiveTransformStartTime(FileLoc) override {}
+        void TransformTimes(Float, Float, FileLoc) override {}
+        void ColorSpace(const std::string &, FileLoc) override {}
+        void PixelFilter(const std::string &, ParsedParameterVector, FileLoc) override {}
+        void Film(const std::string &, ParsedParameterVector, FileLoc) override {}
+        void Accelerator(const std::string &, ParsedParameterVector, FileLoc) override {}
+        void Integrator(const std::string &, ParsedParameterVector params,
+                        FileLoc) override {
+            for (const ParsedParameter *p : params) {
+                if (p->name == "vals")
+                    capturedInts.assign(p->ints.begin(), p->ints.end());
+                else if (p->name == "fvals")
+                    capturedFloats.assign(p->floats.begin(), p->floats.end());
+            }
+        }
+        void Camera(const std::string &, ParsedParameterVector, FileLoc) override {}
+        void MakeNamedMedium(const std::string &, ParsedParameterVector,
+                             FileLoc) override {}
+        void MediumInterface(const std::string &, const std::string &,
+                             FileLoc) override {}
+        void Sampler(const std::string &, ParsedParameterVector, FileLoc) override {}
+        void WorldBegin(FileLoc) override {}
+        void AttributeBegin(FileLoc) override {}
+        void AttributeEnd(FileLoc) override {}
+        void Attribute(const std::string &, ParsedParameterVector, FileLoc) override {}
+        void Texture(const std::string &, const std::string &, const std::string &,
+                     ParsedParameterVector, FileLoc) override {}
+        void Material(const std::string &, ParsedParameterVector, FileLoc) override {}
+        void MakeNamedMaterial(const std::string &, ParsedParameterVector,
+                               FileLoc) override {}
+        void NamedMaterial(const std::string &, FileLoc) override {}
+        void LightSource(const std::string &, ParsedParameterVector, FileLoc) override {}
+        void AreaLightSource(const std::string &, ParsedParameterVector,
+                             FileLoc) override {}
+        void ReverseOrientation(FileLoc) override {}
+        void ObjectBegin(const std::string &, FileLoc) override {}
+        void ObjectEnd(FileLoc) override {}
+        void ObjectInstance(const std::string &, FileLoc) override {}
+        void EndOfFiles() override {}
+    };
+
+    IntCaptureTarget target;
+    ParseString(
+        &target,
+        "Integrator \"path\" \"integer vals\" [ -2147483648 2147483647 0 -1 ] "
+        "\"float fvals\" [ 10000000000 ]");
+
+    ASSERT_EQ(4, target.capturedInts.size());
+    EXPECT_EQ(std::numeric_limits<int>::lowest(), target.capturedInts[0]);
+    EXPECT_EQ(std::numeric_limits<int>::max(), target.capturedInts[1]);
+    EXPECT_EQ(0, target.capturedInts[2]);
+    EXPECT_EQ(-1, target.capturedInts[3]);
+
+    ASSERT_EQ(1, target.capturedFloats.size());
+    EXPECT_FLOAT_EQ(1e10f, target.capturedFloats[0]);
+}
+
+TEST(PlyMesh, MixedFaceIndicesConvertAndDisplace) {
+    std::string filename = inTestDir("test_mixed_face_indices.ply");
+    {
+        std::ofstream out(filename);
+        out << R"(ply
+format ascii 1.0
+element vertex 5
+property float x
+property float y
+property float z
+property float u
+property float v
+element face 3
+property list uchar int vertex_indices
+property int face_indices
+end_header
+0 0 0 0 0
+1 0 0 1 0
+0 1 0 0 1
+1 1 0 1 1
+2 0.5 0 1 0.5
+3 0 1 2 10
+5 0 1 4 3 2 20
+4 0 1 3 2 30
+)";
+        ASSERT_TRUE(out.good());
+    }
+
+    TriQuadMesh mesh = TriQuadMesh::ReadPLY(filename);
+    EXPECT_EQ(0, remove(filename.c_str()));
+
+    ASSERT_EQ(3, mesh.triIndices.size());
+    ASSERT_EQ(4, mesh.quadIndices.size());
+    ASSERT_EQ(1, mesh.triFaceIndices.size());
+    ASSERT_EQ(1, mesh.quadFaceIndices.size());
+    EXPECT_EQ(10, mesh.triFaceIndices[0]);
+    EXPECT_EQ(30, mesh.quadFaceIndices[0]);
+
+    TriQuadMesh triOnly = mesh;
+    triOnly.ConvertToOnlyTriangles();
+    EXPECT_TRUE(triOnly.quadIndices.empty());
+    EXPECT_TRUE(triOnly.quadFaceIndices.empty());
+    ASSERT_EQ(9, triOnly.triIndices.size());
+    ASSERT_EQ(3, triOnly.triFaceIndices.size());
+    EXPECT_EQ(10, triOnly.triFaceIndices[0]);
+    EXPECT_EQ(30, triOnly.triFaceIndices[1]);
+    EXPECT_EQ(30, triOnly.triFaceIndices[2]);
+
+    TriQuadMesh displaced = mesh.Displace(
+        [](Point3f p0, Point3f p1) { return Distance(p0, p1); }, 0.6f,
+        [](Point3f *, const Normal3f *, const Point2f *, int) {});
+    EXPECT_TRUE(displaced.quadIndices.empty());
+    EXPECT_TRUE(displaced.quadFaceIndices.empty());
+    size_t nTris = displaced.triIndices.size() / 3;
+    EXPECT_GT(nTris, 3u);
+    ASSERT_EQ(nTris, displaced.triFaceIndices.size());
+    int count10 = 0, count30 = 0;
+    for (int fi : displaced.triFaceIndices) {
+        EXPECT_TRUE(fi == 10 || fi == 30) << "Unexpected face index " << fi;
+        if (fi == 10)
+            ++count10;
+        else if (fi == 30)
+            ++count30;
+    }
+    EXPECT_GT(count10, 1);
+    EXPECT_GT(count30, 2);
 }
