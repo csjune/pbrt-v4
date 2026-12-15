@@ -160,7 +160,7 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
 
             // There's no more work to do if there was a scattering event in
             // the medium.
-            if (scattered || !beta || !r_u || w.depth == maxDepth)
+            if (scattered || !beta || !r_u)
                 return;
 
             // Otherwise, enqueue bump and medium stuff...
@@ -208,6 +208,9 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                     w.areaLight, Point3f(w.pi), w.n, w.uv, -ray.d, lambda, w.depth, beta,
                     r_u, r_l, w.prevIntrCtx, w.specularBounce, w.pixelIndex});
             }
+
+            if (w.depth == maxDepth)
+                return;
 
             FloatTexture displacement = material.GetDisplacement();
 
