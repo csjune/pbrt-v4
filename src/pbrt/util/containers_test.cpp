@@ -45,6 +45,100 @@ TEST(Array2D, Bounds) {
         EXPECT_EQ(Point2f(p.y, p.x), a[p]);
 }
 
+TEST(Array2D, MoveAssignDifferentAllocatorAndExtent) {
+    pstd::pmr::monotonic_buffer_resource res1, res2;
+    Allocator alloc1(&res1), alloc2(&res2);
+    ASSERT_NE(alloc1, alloc2);
+
+    Array2D<int> a(2, 3, alloc1);
+    Bounds2i bExtent(Point2i(-1, 2), Point2i(3, 5));
+    Array2D<int> b(bExtent, alloc2);
+    for (Point2i p : bExtent)
+        b[p] = 100 * p.x + p.y;
+
+    a = std::move(b);
+    EXPECT_EQ(bExtent.Diagonal().x, a.XSize());
+    EXPECT_EQ(bExtent.Diagonal().y, a.YSize());
+    EXPECT_EQ(bExtent.Area(), a.size());
+    for (Point2i p : bExtent)
+        EXPECT_EQ(100 * p.x + p.y, a[p]);
+}
+
+namespace {
+struct CountedItem {
+    inline static int alive = 0;
+    int v = 0;
+    CountedItem() { ++alive; }
+    explicit CountedItem(int v) : v(v) { ++alive; }
+    CountedItem(const CountedItem &o) : v(o.v) { ++alive; }
+    CountedItem(CountedItem &&o) noexcept : v(o.v) { ++alive; }
+    ~CountedItem() { --alive; }
+};
+}  // namespace
+
+TEST(InlinedVector, ResizeShrink) {
+    CountedItem::alive = 0;
+
+    {
+        // Inline storage path
+        InlinedVector<CountedItem, 8> v;
+        for (int i = 0; i < 6; ++i)
+            v.push_back(CountedItem(i));
+        EXPECT_EQ(6, v.size());
+        EXPECT_EQ(6, CountedItem::alive);
+
+        v.resize(2);
+        EXPECT_EQ(2, v.size());
+        EXPECT_EQ(2, CountedItem::alive);
+        EXPECT_EQ(0, v[0].v);
+        EXPECT_EQ(1, v[1].v);
+
+        v.resize(0);
+        EXPECT_EQ(0, v.size());
+        EXPECT_EQ(0, CountedItem::alive);
+    }
+    EXPECT_EQ(0, CountedItem::alive);
+
+    {
+        // Heap-allocated storage path
+        InlinedVector<CountedItem, 2> v;
+        for (int i = 0; i < 5; ++i)
+            v.push_back(CountedItem(i + 10));
+        EXPECT_EQ(5, v.size());
+        EXPECT_EQ(5, CountedItem::alive);
+
+        v.resize(3);
+        EXPECT_EQ(3, v.size());
+        EXPECT_EQ(3, CountedItem::alive);
+        EXPECT_EQ(12, v[2].v);
+
+        v.resize(0);
+        EXPECT_EQ(0, v.size());
+        EXPECT_EQ(0, CountedItem::alive);
+    }
+    EXPECT_EQ(0, CountedItem::alive);
+}
+
+TEST(HashMap, ConstIteratorArrow) {
+    Allocator alloc;
+    HashMap<int, std::string, std::hash<int>> map(alloc);
+    map.Insert(7, std::string("seven"));
+    map.Insert(42, std::string("answer"));
+
+    int count = 0;
+    for (auto iter = map.begin(); iter != map.end(); ++iter) {
+        const auto &citer = iter;
+        if (citer->first == 7)
+            EXPECT_EQ("seven", citer->second);
+        else if (citer->first == 42)
+            EXPECT_EQ("answer", citer->second);
+        else
+            ADD_FAILURE() << "Unexpected key " << citer->first;
+        ++count;
+    }
+    EXPECT_EQ(2, count);
+}
+
 TEST(HashMap, Basics) {
     Allocator alloc;
     HashMap<int, std::string, std::hash<int>> map(alloc);
