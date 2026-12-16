@@ -18,6 +18,7 @@
 #include <pbrt/util/color.h>
 #include <pbrt/util/colorspace.h>
 #include <pbrt/util/image.h>
+#include <pbrt/util/mesh.h>
 #include <pbrt/util/spectrum.h>
 #include <pbrt/util/vecmath.h>
 
@@ -445,3 +446,175 @@ TEST_P(RenderTest, RadianceMatches) {
 
 INSTANTIATE_TEST_CASE_P(AnalyticTestScenes, RenderTest,
                         testing::ValuesIn(GetIntegrators()));
+
+namespace {
+
+Float RenderAndAverage(Integrator *integrator, const std::string &filename) {
+    integrator->Render();
+    pstd::optional<ImageAndMetadata> im = Image::Read(filename);
+    EXPECT_TRUE((bool)im);
+    EXPECT_EQ(0, remove(filename.c_str()));
+    delete integrator;
+    if (!im)
+        return 0;
+    const Image &image = im->image;
+    double sum = 0;
+    int n = image.Resolution().x * image.Resolution().y * 3;
+    for (int y = 0; y < image.Resolution().y; ++y)
+        for (int x = 0; x < image.Resolution().x; ++x)
+            for (int c = 0; c < 3; ++c)
+                sum += image.GetChannel(Point2i(x, y), c);
+    return Float(sum / n);
+}
+
+PerspectiveCamera *MakeTestCamera(const CameraTransform &camTransform,
+                                  const std::string &filename, Point2i res, Float fov) {
+    Filter filter = new BoxFilter(Vector2f(0.5, 0.5));
+    FilmBaseParameters fp(res, Bounds2i(Point2i(0, 0), res), filter, 1.,
+                          PixelSensor::CreateDefault(), filename);
+    RGBFilm *film = new RGBFilm(fp, RGBColorSpace::sRGB);
+    CameraBaseParameters cbp(camTransform, film, nullptr, {}, nullptr);
+    return new PerspectiveCamera(cbp, fov, Bounds2f(Point2f(-1, -1), Point2f(1, 1)), 0.,
+                                 10.);
+}
+
+}  // namespace
+
+// Regression test for mmp/pbrt-v4#385: BDPT and LightPath must apply Veach's
+// adjoint shading-normal correction so they match PathIntegrator on both
+// 1-bounce (t == 1) and 2-bounce (RandomWalk + s >= 2, t >= 2) tilted normals.
+TEST(ShadingNormalAdjoint, BDPTAndLightPathMatchPath) {
+    Allocator alloc;
+    Point2i res(16, 16);
+    int spp = 256;
+
+    static ConstantSpectrum refl(0.8f);
+    SpectrumTexture kd = alloc.new_object<SpectrumConstantTexture>(&refl);
+    Material diffuseMat = new DiffuseMaterial(kd, nullptr, nullptr);
+
+    // 1. Grazing tilted-normal floor (tests t == 1 camera connection)
+    {
+        Transform worldFromCam =
+            Inverse(LookAt(Point3f(0, 0.5f, -3.f), Point3f(0, 0, 0), Vector3f(0, 1, 0)));
+        CameraTransform camTransform(AnimatedTransform(worldFromCam, 0, worldFromCam, 1));
+        Transform renderFromWorld = camTransform.RenderFromWorld();
+
+        Normal3f ns = Normalize(Normal3f(0, 0.5f, -0.8660254f));
+        TriangleMesh *floorMesh = new TriangleMesh(
+            renderFromWorld, false, {0, 1, 2, 0, 2, 3},
+            {Point3f(-4, 0, -4), Point3f(-4, 0, 4), Point3f(4, 0, 4), Point3f(4, 0, -4)},
+            {}, {ns, ns, ns, ns}, {}, {}, alloc);
+        pstd::vector<Shape> floorTris = Triangle::CreateTriangles(floorMesh, alloc);
+        std::vector<Primitive> prims;
+        for (Shape s : floorTris)
+            prims.push_back(Primitive(
+                new GeometricPrimitive(s, diffuseMat, nullptr, MediumInterface())));
+        Primitive bvh(new BVHAggregate(std::move(prims)));
+
+        static ConstantSpectrum I(1.f);
+        Float scale = 40.f / SpectrumToPhotometric(&I);
+        std::vector<Light> lights;
+        lights.push_back(new PointLight(
+            renderFromWorld * Translate(Vector3f(0, 4.f, 0.5f)), MediumInterface(), &I,
+            scale));
+
+        std::string fn = inTestDir("shading_normal_1b.exr");
+        Camera camPath = MakeTestCamera(camTransform, fn, res, 35.f);
+        Float pathAvg = RenderAndAverage(
+            new PathIntegrator(2, camPath, new IndependentSampler(spp), bvh, lights), fn);
+
+        Camera camBdpt = MakeTestCamera(camTransform, fn, res, 35.f);
+        Float bdptAvg = RenderAndAverage(
+            new BDPTIntegrator(camBdpt, new IndependentSampler(spp), bvh, lights, 2,
+                               false, false, false),
+            fn);
+
+        Camera camLp = MakeTestCamera(camTransform, fn, res, 35.f);
+        Float lpAvg = RenderAndAverage(
+            new LightPathIntegrator(2, camLp, new IndependentSampler(spp), bvh, lights),
+            fn);
+
+        ASSERT_GT(pathAvg, 0.01f);
+        EXPECT_NEAR(bdptAvg / pathAvg, 1.f, 0.03f)
+            << "1-bounce tilted floor: path=" << pathAvg << " bdpt=" << bdptAvg;
+        EXPECT_NEAR(lpAvg / pathAvg, 1.f, 0.05f)
+            << "1-bounce tilted floor: path=" << pathAvg << " lightpath=" << lpAvg;
+    }
+
+    // 2. Pure 2-bounce indirect lighting via tilted-normal wall onto flat floor
+    //    (tests RandomWalk Importance bounce and ConnectBDPT s >= 2, t >= 2)
+    {
+        Transform worldFromCam = Inverse(
+            LookAt(Point3f(0, 1.6f, -2.2f), Point3f(0, 0, -0.8f), Vector3f(0, 1, 0)));
+        CameraTransform camTransform(AnimatedTransform(worldFromCam, 0, worldFromCam, 1));
+        Transform renderFromWorld = camTransform.RenderFromWorld();
+
+        std::vector<Primitive> prims;
+        std::vector<Light> lights;
+
+        // Flat diffuse floor behind the one-sided area light (z < 0 -> zero direct light)
+        TriangleMesh *floorMesh = new TriangleMesh(
+            renderFromWorld, false, {0, 1, 2, 0, 2, 3},
+            {Point3f(-1.5f, 0, -1.5f), Point3f(-1.5f, 0, -0.05f),
+             Point3f(1.5f, 0, -0.05f), Point3f(1.5f, 0, -1.5f)},
+            {}, {}, {}, {}, alloc);
+        for (Shape s : Triangle::CreateTriangles(floorMesh, alloc))
+            prims.push_back(Primitive(
+                new GeometricPrimitive(s, diffuseMat, nullptr, MediumInterface())));
+
+        // Tilted-normal reflector wall at z = 1 (ng = (0, 0, -1), ns tilted 40 deg +x)
+        Normal3f wallNs = Normalize(Normal3f(0.642788f, 0, -0.766044f));
+        TriangleMesh *wallMesh = new TriangleMesh(
+            renderFromWorld, false, {0, 1, 2, 0, 2, 3},
+            {Point3f(-1.5f, 0, 1), Point3f(-1.5f, 2.5f, 1), Point3f(2.5f, 2.5f, 1),
+             Point3f(2.5f, 0, 1)},
+            {}, {wallNs, wallNs, wallNs, wallNs}, {}, {}, alloc);
+        for (Shape s : Triangle::CreateTriangles(wallMesh, alloc))
+            prims.push_back(Primitive(
+                new GeometricPrimitive(s, diffuseMat, nullptr, MediumInterface())));
+
+        // One-sided diffuse area light at z = 0 emitting strictly into +z (toward wall)
+        static ConstantSpectrum black(0.f);
+        SpectrumTexture kdBlack = alloc.new_object<SpectrumConstantTexture>(&black);
+        Material blackMat = new DiffuseMaterial(kdBlack, nullptr, nullptr);
+        TriangleMesh *lightMesh = new TriangleMesh(
+            renderFromWorld, false, {0, 1, 2, 0, 2, 3},
+            {Point3f(0.5f, 0.5f, 0), Point3f(2.f, 0.5f, 0), Point3f(2.f, 2.f, 0),
+             Point3f(0.5f, 2.f, 0)},
+            {}, {}, {}, {}, alloc);
+        static ConstantSpectrum Le(1.f);
+        Float lScale = 20.f / SpectrumToPhotometric(&Le);
+        for (Shape s : Triangle::CreateTriangles(lightMesh, alloc)) {
+            Light areaLight = new DiffuseAreaLight(renderFromWorld, MediumInterface(),
+                                                   &Le, lScale, s, nullptr, Image(),
+                                                   nullptr, false);
+            lights.push_back(areaLight);
+            prims.push_back(Primitive(
+                new GeometricPrimitive(s, blackMat, areaLight, MediumInterface())));
+        }
+
+        Primitive bvh(new BVHAggregate(std::move(prims)));
+
+        std::string fn = inTestDir("shading_normal_2b.exr");
+        Camera camPath = MakeTestCamera(camTransform, fn, res, 35.f);
+        Float pathAvg = RenderAndAverage(
+            new PathIntegrator(2, camPath, new IndependentSampler(spp), bvh, lights), fn);
+
+        Camera camBdpt = MakeTestCamera(camTransform, fn, res, 35.f);
+        Float bdptAvg = RenderAndAverage(
+            new BDPTIntegrator(camBdpt, new IndependentSampler(spp), bvh, lights, 2,
+                               false, false, false),
+            fn);
+
+        Camera camLp = MakeTestCamera(camTransform, fn, res, 35.f);
+        Float lpAvg = RenderAndAverage(
+            new LightPathIntegrator(2, camLp, new IndependentSampler(spp), bvh, lights),
+            fn);
+
+        ASSERT_GT(pathAvg, 0.01f);
+        EXPECT_NEAR(bdptAvg / pathAvg, 1.f, 0.04f)
+            << "2-bounce tilted wall: path=" << pathAvg << " bdpt=" << bdptAvg;
+        EXPECT_NEAR(lpAvg / pathAvg, 1.f, 0.06f)
+            << "2-bounce tilted wall: path=" << pathAvg << " lightpath=" << lpAvg;
+    }
+}

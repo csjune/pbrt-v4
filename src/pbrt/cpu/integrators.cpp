@@ -507,6 +507,24 @@ std::unique_ptr<SimplePathIntegrator> SimplePathIntegrator::Create(
                                                   camera, sampler, aggregate, lights);
 }
 
+// Adjoint shading-normal correction for TransportMode::Importance
+// (Eric Veach, "Non-symmetric Scattering in Light Transport Algorithms"; mmp/pbrt-v4#385)
+static Float CorrectShadingNormal(const SurfaceInteraction &isect, Vector3f wo,
+                                  Vector3f wi, TransportMode mode) {
+    if (mode == TransportMode::Importance) {
+        Float num = AbsDot(wo, isect.shading.n) * AbsDot(wi, isect.n);
+        Float denom = AbsDot(wo, isect.n) * AbsDot(wi, isect.shading.n);
+        // Guard against 0/0 or division by zero at grazing angles
+        if (denom == 0)
+            return 0;
+        Float factor = num / denom;
+        if (IsInf(factor) || IsNaN(factor))
+            return 0;
+        return factor;
+    } else
+        return 1;
+}
+
 // LightPathIntegrator Method Definitions
 LightPathIntegrator::LightPathIntegrator(int maxDepth, Camera camera, Sampler sampler,
                                          Primitive aggregate, std::vector<Light> lights)
@@ -590,7 +608,10 @@ void LightPathIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex,
         if (cs && cs->pdf != 0) {
             SampledSpectrum L = beta *
                                 bsdf.f(isect.wo, cs->wi, TransportMode::Importance) *
-                                AbsDot(cs->wi, isect.shading.n) * cs->Wi / cs->pdf;
+                                AbsDot(cs->wi, isect.shading.n) *
+                                CorrectShadingNormal(isect, isect.wo, cs->wi,
+                                                     TransportMode::Importance) *
+                                cs->Wi / cs->pdf;
             if (L && Unoccluded(cs->pRef, cs->pLens))
                 camera.GetFilm().AddSplat(cs->pRaster, L, lambda);
         }
@@ -601,7 +622,8 @@ void LightPathIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex,
             bsdf.Sample_f(isect.wo, uc, sampler.Get2D(), TransportMode::Importance);
         if (!bs)
             break;
-        beta *= bs->f * AbsDot(bs->wi, isect.shading.n) / bs->pdf;
+        beta *= bs->f * AbsDot(bs->wi, isect.shading.n) / bs->pdf *
+                CorrectShadingNormal(isect, isect.wo, bs->wi, TransportMode::Importance);
         ray = isect.SpawnRay(ray, bsdf, bs->wi, bs->flags, bs->eta);
     }
 }
@@ -2132,7 +2154,8 @@ int RandomWalk(const Integrator &integrator, SampledWavelengths &lambda,
             break;
         pdfFwd = bs->pdfIsProportional ? bsdf.PDF(wo, bs->wi, mode) : bs->pdf;
         anyNonSpecularBounces |= !bs->IsSpecular();
-        beta *= bs->f * AbsDot(bs->wi, isect.shading.n) / bs->pdf;
+        beta *= bs->f * AbsDot(bs->wi, isect.shading.n) / bs->pdf *
+                CorrectShadingNormal(isect, wo, bs->wi, mode);
         ray = isect.SpawnRay(ray, bsdf, bs->wi, bs->flags, bs->eta);
 
         // Compute path probabilities at surface vertex
@@ -2387,8 +2410,12 @@ SampledSpectrum ConnectBDPT(const Integrator &integrator, SampledWavelengths &la
                 // Initialize dynamically sampled vertex and _L_ for $t=1$ case
                 sampled = Vertex::CreateCamera(camera, cs->pLens, cs->Wi / cs->pdf);
                 L = qs.beta * qs.f(sampled, TransportMode::Importance) * sampled.beta;
-                if (qs.IsOnSurface())
+                if (qs.IsOnSurface()) {
                     L *= AbsDot(cs->wi, qs.ns());
+                    if (qs.type == VertexType::Surface)
+                        L *= CorrectShadingNormal(qs.si, qs.si.wo, cs->wi,
+                                                  TransportMode::Importance);
+                }
                 DCHECK(!L.HasNaNs());
                 if (L) {
                     L *= integrator.Tr(cs->pRef, cs->pLens, lambda);
@@ -2459,8 +2486,15 @@ SampledSpectrum ConnectBDPT(const Integrator &integrator, SampledWavelengths &la
                          G(integrator, sampler, qs, pt, lambda),
                          DistanceSquared(qs.p(), pt.p()))
                          .c_str());
-            if (L)
-                L *= G(integrator, sampler, qs, pt, lambda);
+            if (L) {
+                if (qs.type == VertexType::Surface) {
+                    Vector3f wi = Normalize(pt.p() - qs.p());
+                    L *= CorrectShadingNormal(qs.si, qs.si.wo, wi,
+                                              TransportMode::Importance);
+                }
+                if (L)
+                    L *= G(integrator, sampler, qs, pt, lambda);
+            }
         }
     }
 
