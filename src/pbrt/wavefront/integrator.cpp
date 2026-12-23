@@ -371,7 +371,11 @@ Float WavefrontPathIntegrator::Render() {
                    PBRT_CPU_GPU_LAMBDA() { stats->cameraRays += cameraRayQueue->Size(); });
 
                 // Trace rays and estimate radiance up to maximum ray depth
-                for (int wavefrontDepth = 0; true; ++wavefrontDepth) {
+                int maxIters = haveMedia ? maxDepth + 64 : maxDepth;
+                for (int wavefrontDepth = 0; wavefrontDepth <= maxIters; ++wavefrontDepth) {
+                    if (wavefrontDepth > 0 && !Options->useGPU &&
+                        CurrentRayQueue(wavefrontDepth)->Size() == 0)
+                        break;
                     // Reset queues before tracing rays
                     RayQueue *nextQueue = NextRayQueue(wavefrontDepth);
                     Do(
@@ -405,7 +409,8 @@ Float WavefrontPathIntegrator::Render() {
                                                 hitAreaLightQueue, basicEvalMaterialQueue, universalEvalMaterialQueue,
                                                 mediumSampleQueue, NextRayQueue(wavefrontDepth));
 
-                    if (wavefrontDepth > 0) {
+                    if (wavefrontDepth > 0 &&
+                        wavefrontDepth < int(stats->indirectRays.size())) {
                         // As above, with the indexing...
                         RayQueue *statsQueue = CurrentRayQueue(wavefrontDepth);
                         Do(
@@ -420,7 +425,7 @@ Float WavefrontPathIntegrator::Render() {
 
                     HandleEmissiveIntersection();
 
-                    if (wavefrontDepth == maxDepth)
+                    if (wavefrontDepth == maxIters)
                         break;
 
                     EvaluateMaterialsAndBSDFs(wavefrontDepth, cameraMotion);
@@ -580,7 +585,8 @@ void WavefrontPathIntegrator::TraceShadowRays(int wavefrontDepth) {
     // Reset shadow ray queue
     Do(
         "Reset shadowRayQueue", PBRT_CPU_GPU_LAMBDA() {
-            stats->shadowRays[wavefrontDepth] += shadowRayQueue->Size();
+            if (wavefrontDepth < int(stats->shadowRays.size()))
+                stats->shadowRays[wavefrontDepth] += shadowRayQueue->Size();
             shadowRayQueue->Reset();
         });
 }

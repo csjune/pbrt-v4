@@ -120,7 +120,7 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                                 w.etaScale, ray.medium, w.pixelIndex});
                         };
                         DCHECK_RARE(1e-6f, !beta);
-                        if (beta && r_u)
+                        if (w.depth < maxDepth && beta && r_u)
                             mp.phase.Dispatch(enqueue);
 
                         scattered = true;
@@ -221,7 +221,7 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
                     r_u, r_l, w.prevIntrCtx, w.specularBounce, w.pixelIndex});
             }
 
-            if (w.depth == maxDepth)
+            if (w.depth >= maxDepth)
                 return;
 
             FloatTexture displacement = material.GetDisplacement();
@@ -263,9 +263,6 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth) {
             };
             material.Dispatch(enqueue);
         });
-
-    if (wavefrontDepth == maxDepth)
-        return;
 
     ForEachType(SampleMediumScatteringCallback{wavefrontDepth, this},
                 PhaseFunction::Types());

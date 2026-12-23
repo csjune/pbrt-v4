@@ -1147,8 +1147,7 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
                 Light areaLight(isect.areaLight);
                 Float p_l = lightSampler.PMF(prevIntrContext, areaLight) *
                             areaLight.PDF_Li(prevIntrContext, ray.d, true);
-                r_l *= p_l;
-                L += beta * Le / (r_u + r_l).Average();
+                L += beta * Le / (r_u + r_l * p_l).Average();
             }
         }
 
