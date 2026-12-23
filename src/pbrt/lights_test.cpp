@@ -7,10 +7,15 @@
 #include <pbrt/pbrt.h>
 
 #include <pbrt/lights.h>
+#include <pbrt/cameras.h>
+#include <pbrt/paramdict.h>
+#include <pbrt/shapes.h>
 #include <pbrt/util/color.h>
 #include <pbrt/util/colorspace.h>
+#include <pbrt/util/file.h>
 #include <pbrt/util/image.h>
 #include <pbrt/util/lowdiscrepancy.h>
+#include <pbrt/util/mesh.h>
 #include <pbrt/util/sampling.h>
 #include <pbrt/util/spectrum.h>
 #include <pbrt/util/transform.h>
@@ -203,4 +208,127 @@ TEST(LightBounds, Basics) {
 
         EXPECT_LT(impLow / impHigh, .2);
     }
+}
+
+TEST(ImageInfiniteLight, IlluminanceChannelOrderAndAreaIlluminant) {
+    auto makeParamF = [](const char *type, const char *name, Float v) {
+        auto *p = new ParsedParameter(FileLoc());
+        p->type = type;
+        p->name = name;
+        p->AddFloat(v);
+        return p;
+    };
+    auto makeParamS = [](const char *name, const std::string &v) {
+        auto *p = new ParsedParameter(FileLoc());
+        p->type = "string";
+        p->name = name;
+        p->AddString(v);
+        return p;
+    };
+    auto writeExr = [](const std::string &path, int w, int h,
+                       const std::vector<std::string> &ch,
+                       const std::vector<float> &vals,
+                       const RGBColorSpace *cs = RGBColorSpace::sRGB) {
+        Image img(PixelFormat::Float, {w, h}, ch);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                for (size_t c = 0; c < ch.size(); ++c)
+                    img.SetChannel({x, y}, int(c), vals[c]);
+        ImageMetadata md;
+        md.colorSpace = cs;
+        ASSERT_TRUE(img.Write(path, md));
+    };
+
+    const std::string pUnif = "iss37_v4_unif.exr";
+    const std::string pBgr = "iss37_v4_bgr.exr";
+    const std::string pAbgr = "iss37_v4_abgr.exr";
+    const std::string pBgrz = "iss37_v4_bgrz.exr";
+    const std::string pZero = "iss37_v4_zero.exr";
+    const std::string pAces = "iss37_v4_aces.exr";
+
+    writeExr(pUnif, 64, 64, {"R", "G", "B"}, {1.f, 1.f, 1.f});
+    writeExr(pBgr, 16, 16, {"B", "G", "R"}, {0.f, 0.f, 10.f});
+    writeExr(pAbgr, 16, 16, {"A", "B", "G", "R"}, {0.f, 0.f, 0.f, 10.f});
+    writeExr(pBgrz, 16, 16, {"B", "G", "R", "Z"}, {0.f, 0.f, 10.f, 0.f});
+    writeExr(pZero, 16, 16, {"R", "G", "B"}, {0.f, 0.f, 0.f});
+    writeExr(pAces, 4, 4, {"R", "G", "B"}, {1.f, 1.f, 1.f}, RGBColorSpace::ACES2065_1);
+
+    CameraTransform camT((AnimatedTransform(Transform())));
+    SampledWavelengths lambda = SampledWavelengths::SampleVisible(0.5f);
+    Ray upRay(Point3f(0, 0, 0), Vector3f(0, 0, 1));
+
+    ParsedParameterVector pvRef{makeParamF("float", "illuminance", 10.f)};
+    ParameterDictionary dRef(pvRef, RGBColorSpace::sRGB);
+    Light lRef = Light::Create("infinite", dRef, Transform(), camT, nullptr, nullptr,
+                               Allocator());
+    Float leRef = lRef.Le(upRay, lambda)[0];
+    for (auto *p : pvRef)
+        delete p;
+
+    auto evalInf = [&](const std::string &fn) {
+        ParsedParameterVector pv{makeParamS("filename", fn),
+                                 makeParamF("float", "illuminance", 10.f)};
+        ParameterDictionary d(pv, RGBColorSpace::sRGB);
+        Light l = Light::Create("infinite", d, Transform(), camT, nullptr, nullptr,
+                                Allocator());
+        Float v = l.Le(upRay, lambda)[0];
+        for (auto *p : pv)
+            delete p;
+        return v;
+    };
+    Float leImg = evalInf(pUnif);
+    EXPECT_NEAR(leImg, leRef, leRef * 0.01f);
+
+    Float leBgr = evalInf(pBgr);
+    Float leAbgr = evalInf(pAbgr);
+    Float leBgrz = evalInf(pBgrz);
+    EXPECT_TRUE(std::isfinite(leBgr) && leBgr > 0);
+    EXPECT_NEAR(leAbgr, leBgr, leBgr * 1e-4f);
+    EXPECT_NEAR(leBgrz, leBgr, leBgr * 1e-4f);
+
+    Float leZero = evalInf(pZero);
+    EXPECT_TRUE(std::isfinite(leZero));
+    EXPECT_EQ(leZero, 0.f);
+
+    // Textured DiffuseAreaLight uses imageColorSpace->illuminant (ACES2065-1),
+    // not the scene colorSpace->illuminant (5x scaled here to catch mismatch strictly).
+    ConstantSpectrum scaledSceneIllum(5.f);
+    RGBColorSpace sceneCS(RGBColorSpace::sRGB->r, RGBColorSpace::sRGB->g,
+                          RGBColorSpace::sRGB->b, &scaledSceneIllum,
+                          RGBToSpectrumTable::sRGB, Allocator());
+    TriangleMesh mesh(Transform(), false, {0, 1, 2},
+                      {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}, {}, {}, {}, {}, Allocator());
+    pstd::vector<Shape> tris = Triangle::CreateTriangles(&mesh, Allocator());
+    ASSERT_EQ(tris.size(), 1u);
+    ParsedParameterVector pvAces{makeParamS("filename", pAces)};
+    ParameterDictionary dAces(pvAces, &sceneCS);
+    DiffuseAreaLight *alAces = DiffuseAreaLight::Create(
+        Transform(), nullptr, dAces, &sceneCS, nullptr, Allocator(), tris[0],
+        nullptr);
+    for (auto *p : pvAces)
+        delete p;
+    SampledSpectrum expectedAces =
+        RGBColorSpace::ACES2065_1->illuminant.Sample(lambda) /
+        SpectrumToPhotometric(&RGBColorSpace::ACES2065_1->illuminant);
+    SampledSpectrum gotAces =
+        alAces->L(Point3f(0.1f, 0.1f, 0), Normal3f(0, 0, 1), Point2f(0.5f, 0.5f),
+                  Vector3f(0, 0, 1), lambda);
+    EXPECT_NEAR(gotAces[0], expectedAces[0], expectedAces[0] * 1e-4f);
+
+    ParsedParameterVector pvAZero{makeParamS("filename", pZero),
+                                  makeParamF("float", "power", 10.f)};
+    ParameterDictionary dAZero(pvAZero, RGBColorSpace::sRGB);
+    DiffuseAreaLight *alZero = DiffuseAreaLight::Create(
+        Transform(), nullptr, dAZero, RGBColorSpace::sRGB, nullptr, Allocator(), tris[0],
+        nullptr);
+    for (auto *p : pvAZero)
+        delete p;
+    SampledSpectrum gotAZero =
+        alZero->L(Point3f(0.1f, 0.1f, 0), Normal3f(0, 0, 1), Point2f(0.5f, 0.5f),
+                  Vector3f(0, 0, 1), lambda);
+    EXPECT_TRUE(std::isfinite(gotAZero[0]));
+    EXPECT_EQ(gotAZero[0], 0.f);
+
+    for (const auto &fn : {pUnif, pBgr, pAbgr, pBgrz, pZero, pAces})
+        RemoveFile(fn);
 }

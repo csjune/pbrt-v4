@@ -908,7 +908,8 @@ DiffuseAreaLight *DiffuseAreaLight::Create(const Transform &renderFromLight,
         L = &colorSpace->illuminant;
 
     // scale so that radiance is equivalent to 1 nit
-    scale /= SpectrumToPhotometric(L ? L : &colorSpace->illuminant);
+    scale /= SpectrumToPhotometric(
+        L ? L : (imageColorSpace ? &imageColorSpace->illuminant : &colorSpace->illuminant));
 
     Float phi_v = parameters.GetOneFloat("power", -1.0f);
     if (phi_v > 0) {
@@ -933,7 +934,8 @@ DiffuseAreaLight *DiffuseAreaLight::Create(const Transform &renderFromLight,
         k_e *= (twoSided ? 2 : 1) * shape.Area() * Pi;
 
         // now multiply up scale to hit the target power
-        scale *= phi_v / k_e;
+        if (k_e > 0)
+            scale *= phi_v / k_e;
     }
 
     return alloc.new_object<DiffuseAreaLight>(renderFromLight, medium, L, scale, shape,
@@ -1618,16 +1620,17 @@ Light Light::Create(const std::string &name, const ParameterDictionary &paramete
             // Scale the light spectrum to be equivalent to 1 nit
             scale /= SpectrumToPhotometric(&colorSpace->illuminant);
 
+            Image image = imageAndMetadata.image.SelectChannels(channelDesc, alloc);
+
             if (E_v > 0) {
                 // Upper hemisphere illuminance calculation for converting map to physical
                 // units
-                float illuminance = 0;
-                const Image &image = imageAndMetadata.image;
-                RGB lum = imageAndMetadata.metadata.GetColorSpace()->LuminanceVector();
+                double illuminance = 0;
+                RGB lum = colorSpace->LuminanceVector();
                 for (int y = 0; y < image.Resolution().y; ++y) {
-                    float v = (float(y) + 0.5f) / float(image.Resolution().y);
+                    Float v = (y + 0.5f) / Float(image.Resolution().y);
                     for (int x = 0; x < image.Resolution().x; ++x) {
-                        Float u = (x + 0.5f) / image.Resolution().x;
+                        Float u = (x + 0.5f) / Float(image.Resolution().x);
                         Vector3f w = EqualAreaSquareToSphere(Point2f(u, v));
                         // We could be more clever and see if we're in the inner rotated
                         // square, but not a big deal...
@@ -1636,19 +1639,19 @@ Light Light::Create(const std::string &name, const ParameterDictionary &paramete
 
                         ImageChannelValues values = image.GetChannels({x, y});
                         for (int c = 0; c < 3; ++c)
-                            illuminance += values[c] * lum[c] * CosTheta(w);
+                            illuminance += double(values[c]) * lum[c] * CosTheta(w);
                     }
                 }
-                illuminance *= 2 * Pi / (image.Resolution().x * image.Resolution().y);
+                illuminance *= 4 * Pi /
+                               (double(image.Resolution().x) * image.Resolution().y);
 
                 // scaling factor is just the ratio of the target
                 // illuminance and the illuminance of the map multiplied by
                 // the illuminant spectrum
                 Float k_e = illuminance;
-                scale *= E_v / k_e;
+                if (k_e > 0)
+                    scale *= E_v / k_e;
             }
-
-            Image image = imageAndMetadata.image.SelectChannels(channelDesc, alloc);
 
             if (!portal.empty()) {
                 for (Point3f &p : portal)
