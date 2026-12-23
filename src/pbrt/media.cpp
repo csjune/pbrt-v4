@@ -23,8 +23,31 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace pbrt {
+
+namespace {
+
+int SafeFloorToInt(double v) {
+    double f = std::floor(v);
+    if (!(f > -2147483648.0))
+        return std::numeric_limits<int>::min();
+    if (!(f < 2147483647.0))
+        return std::numeric_limits<int>::max();
+    return int(f);
+}
+
+int SafeCeilToInt(double v) {
+    double c = std::ceil(v);
+    if (!(c > -2147483648.0))
+        return std::numeric_limits<int>::min();
+    if (!(c < 2147483647.0))
+        return std::numeric_limits<int>::max();
+    return int(c);
+}
+
+}  // namespace
 
 std::string MediumInterface::ToString() const {
     return StringPrintf("[ MediumInterface inside: %s outside: %s ]",
@@ -573,22 +596,36 @@ NanoVDBMedium::NanoVDBMedium(const Transform &renderFromMedium, Spectrum sigma_a
                                         Float(y + 1) / majorantGrid.res.y,
                                         Float(z + 1) / majorantGrid.res.z)));
 
-        // Compute corresponding NanoVDB index-space bounds in floating-point.
-        nanovdb::Vec3R i0 = densityFloatGrid->worldToIndexF(
-            nanovdb::Vec3R(wb.pMin.x, wb.pMin.y, wb.pMin.z));
-        nanovdb::Vec3R i1 = densityFloatGrid->worldToIndexF(
-            nanovdb::Vec3R(wb.pMax.x, wb.pMax.y, wb.pMax.z));
+        // Compute corresponding NanoVDB index-space bounds in floating-point
+        // by transforming all 8 world-space cell corners.
+        const double wx[2] = {double(wb.pMin.x), double(wb.pMax.x)};
+        const double wy[2] = {double(wb.pMin.y), double(wb.pMax.y)};
+        const double wz[2] = {double(wb.pMin.z), double(wb.pMax.z)};
+        double iMin[3] = {std::numeric_limits<double>::infinity(),
+                          std::numeric_limits<double>::infinity(),
+                          std::numeric_limits<double>::infinity()};
+        double iMax[3] = {-std::numeric_limits<double>::infinity(),
+                          -std::numeric_limits<double>::infinity(),
+                          -std::numeric_limits<double>::infinity()};
+        for (int corner = 0; corner < 8; ++corner) {
+            nanovdb::Vec3R idx = densityFloatGrid->worldToIndexF(nanovdb::Vec3R(
+                wx[corner & 1], wy[(corner >> 1) & 1], wz[(corner >> 2) & 1]));
+            for (int k = 0; k < 3; ++k) {
+                iMin[k] = std::min(iMin[k], idx[k]);
+                iMax[k] = std::max(iMax[k], idx[k]);
+            }
+        }
 
         // Now find integer index-space bounds, accounting for both
         // filtering and the overall index bounding box.
         auto bbox = densityFloatGrid->indexBBox();
-        Float delta = 1.f;  // Filter slop
-        int nx0 = std::max(int(i0[0] - delta), bbox.min()[0]);
-        int nx1 = std::min(int(i1[0] + delta), bbox.max()[0]);
-        int ny0 = std::max(int(i0[1] - delta), bbox.min()[1]);
-        int ny1 = std::min(int(i1[1] + delta), bbox.max()[1]);
-        int nz0 = std::max(int(i0[2] - delta), bbox.min()[2]);
-        int nz1 = std::min(int(i1[2] + delta), bbox.max()[2]);
+        constexpr double delta = 1.0;  // Filter slop
+        int nx0 = std::max(SafeFloorToInt(iMin[0] - delta), bbox.min()[0]);
+        int nx1 = std::min(SafeCeilToInt(iMax[0] + delta), bbox.max()[0]);
+        int ny0 = std::max(SafeFloorToInt(iMin[1] - delta), bbox.min()[1]);
+        int ny1 = std::min(SafeCeilToInt(iMax[1] + delta), bbox.max()[1]);
+        int nz0 = std::max(SafeFloorToInt(iMin[2] - delta), bbox.min()[2]);
+        int nz1 = std::min(SafeCeilToInt(iMax[2] + delta), bbox.max()[2]);
 
         // FIXME: While the following is properly conservative, it can lead
         // to voxels with majorants that are much higher than any actual
