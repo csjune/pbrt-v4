@@ -7,12 +7,16 @@
 #include <pbrt/pbrt.h>
 
 #include <pbrt/interaction.h>
+#include <pbrt/lights.h>
 #include <pbrt/shapes.h>
+#include <pbrt/util/loopsubdiv.h>
 #include <pbrt/util/lowdiscrepancy.h>
 #include <pbrt/util/memory.h>
+#include <pbrt/util/mesh.h>
 #include <pbrt/util/parallel.h>
 #include <pbrt/util/rng.h>
 #include <pbrt/util/sampling.h>
+#include <pbrt/util/spectrum.h>
 
 #include <cmath>
 #include <functional>
@@ -514,4 +518,115 @@ TEST(Curve, CylinderNormalOrientation) {
     Normal3f nBot = FaceForward(siBot->intr.shading.n, -rBot.d);
     EXPECT_LT(nBot.y, -0.25f);
     EXPECT_GT(nBot.z, 0.f);
+}
+
+TEST(LoopSubdivide, OutwardUnitLimitNormalsAndBoundaryValences) {
+    Transform identity;
+    Allocator alloc;
+
+    // Closed outward-wound tetrahedron (levels 0..3)
+    {
+        std::vector<Point3f> p = {Point3f(0, 0, 0), Point3f(1, 0, 0), Point3f(0, 1, 0),
+                                  Point3f(0, 0, 1)};
+        std::vector<int> idx = {0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3};
+        Point3f c(0.25, 0.25, 0.25);
+        for (int level = 0; level < 4; ++level) {
+            TriangleMesh *mesh = LoopSubdivide(&identity, false, level, idx, p, alloc);
+            ASSERT_NE(mesh, nullptr);
+            ASSERT_NE(mesh->n, nullptr);
+            for (int i = 0; i < mesh->nVertices; ++i) {
+                EXPECT_NEAR(Length(mesh->n[i]), 1.f, 1e-4f);
+                EXPECT_GT(Dot(mesh->n[i], mesh->p[i] - c), 0);
+            }
+            auto tris = Triangle::CreateTriangles(mesh, alloc);
+            for (const Shape &s : tris) {
+                auto ss = s.Sample(Point2f(0.3, 0.3));
+                ASSERT_TRUE(ss.has_value());
+                Vector3f dir = ss->intr.p() - c;
+                Ray r(ss->intr.p() + dir * 2, -dir);
+                auto si = s.Intersect(r, Infinity);
+                if (si)
+                    EXPECT_GT(Dot(si->intr.shading.n, dir), 0);
+            }
+        }
+    }
+
+    // Open planar fan with boundary vertex 0 of valence 5 (plus valences 2 and 3)
+    {
+        std::vector<Point3f> p = {Point3f(0, 0, 0),    Point3f(1, 0, 0),
+                                  Point3f(0.7, 0.7, 0), Point3f(0, 1, 0),
+                                  Point3f(-0.7, 0.7, 0), Point3f(-1, 0, 0)};
+        std::vector<int> idx = {0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5};
+        TriangleMesh *mesh = LoopSubdivide(&identity, false, 0, idx, p, alloc);
+        ASSERT_NE(mesh, nullptr);
+        ASSERT_NE(mesh->n, nullptr);
+        for (int i = 0; i < mesh->nVertices; ++i) {
+            EXPECT_NEAR(mesh->n[i].x, 0, 1e-5);
+            EXPECT_NEAR(mesh->n[i].y, 0, 1e-5);
+            EXPECT_NEAR(mesh->n[i].z, 1, 1e-5);
+        }
+    }
+
+    // Open 3x3 planar grid (boundary valences 2, 3, 4 and interior valence 6)
+    {
+        std::vector<Point3f> p = {Point3f(0, 0, 0), Point3f(1, 0, 0), Point3f(2, 0, 0),
+                                  Point3f(0, 1, 0), Point3f(1, 1, 0), Point3f(2, 1, 0),
+                                  Point3f(0, 2, 0), Point3f(1, 2, 0), Point3f(2, 2, 0)};
+        std::vector<int> idx = {0, 1, 4, 0, 4, 3, 1, 2, 4, 2, 5, 4,
+                                3, 4, 6, 4, 7, 6, 4, 5, 8, 4, 8, 7};
+        TriangleMesh *mesh = LoopSubdivide(&identity, false, 2, idx, p, alloc);
+        ASSERT_NE(mesh, nullptr);
+        for (int i = 0; i < mesh->nVertices; ++i) {
+            EXPECT_NEAR(mesh->n[i].x, 0, 1e-5);
+            EXPECT_NEAR(mesh->n[i].y, 0, 1e-5);
+            EXPECT_NEAR(mesh->n[i].z, 1, 1e-5);
+        }
+    }
+
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    // Verify FP64 precision of boundary weight (1/5) and valence-5 gamma (1/10)
+    {
+        std::vector<Point3f> tp = {Point3f(0, 0, 0), Point3f(1, 0, 0), Point3f(0, 1, 0)};
+        std::vector<int> ti = {0, 1, 2};
+        TriangleMesh *tri = LoopSubdivide(&identity, false, 0, ti, tp, alloc);
+        EXPECT_LT(std::abs(tri->p[0].x - 0.2), 1e-14);
+        EXPECT_LT(std::abs(tri->p[0].y - 0.2), 1e-14);
+
+        std::vector<Point3f> bp = {Point3f(0, 0, 1), Point3f(0, 0, -1)};
+        for (int k = 0; k < 5; ++k) {
+            double ang = 2.0 * Pi * k / 5.0;
+            bp.push_back(Point3f(std::cos(ang), std::sin(ang), 0));
+        }
+        std::vector<int> bi;
+        for (int k = 0; k < 5; ++k) {
+            int a = 2 + k, b = 2 + ((k + 1) % 5);
+            bi.insert(bi.end(), {0, a, b, 1, b, a});
+        }
+        TriangleMesh *bsub = LoopSubdivide(&identity, false, 0, bi, bp, alloc);
+        EXPECT_LT(std::abs(bsub->p[0].z - 0.5), 1e-14);
+        EXPECT_GT(bsub->n[0].z, 0.99);
+    }
+#endif
+
+    // Single-sided DiffuseAreaLight on outward-wound LoopSubdivide quad emits toward +z
+    {
+        std::vector<Point3f> qp = {Point3f(-1, -1, 0), Point3f(1, -1, 0),
+                                   Point3f(1, 1, 0), Point3f(-1, 1, 0)};
+        std::vector<int> qi = {0, 1, 2, 0, 2, 3};
+        TriangleMesh *qmesh = LoopSubdivide(&identity, false, 2, qi, qp, alloc);
+        auto tris = Triangle::CreateTriangles(qmesh, alloc);
+        ASSERT_FALSE(tris.empty());
+        static ConstantSpectrum Le(1.f);
+        SampledWavelengths lambda = SampledWavelengths::SampleVisible(0.5f);
+        for (const Shape &s : tris) {
+            DiffuseAreaLight areaLight(identity, MediumInterface(), &Le, 5.f, s, nullptr,
+                                       Image(), nullptr, false);
+            auto ss = s.Sample(Point2f(0.3, 0.3));
+            ASSERT_TRUE(ss.has_value());
+            SampledSpectrum L =
+                areaLight.L(ss->intr.p(), ss->intr.n, ss->intr.uv, Vector3f(0, 0, 1),
+                            lambda);
+            EXPECT_GT(L[0], 0);
+        }
+    }
 }

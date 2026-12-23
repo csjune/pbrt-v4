@@ -121,13 +121,13 @@ inline int SDVertex::valence() {
 
 inline Float beta(int valence) {
     if (valence == 3)
-        return 3.f / 16.f;
+        return Float(3) / Float(16);
     else
-        return 3.f / (8.f * valence);
+        return Float(3) / (Float(8) * valence);
 }
 
 inline Float loopGamma(int valence) {
-    return 1.f / (valence + 3.f / (8.f * beta(valence)));
+    return Float(1) / (valence + Float(3) / (Float(8) * beta(valence)));
 }
 
 // LoopSubdiv Function Definitions
@@ -317,7 +317,7 @@ TriangleMesh *LoopSubdivide(const Transform *renderFromObject, bool reverseOrien
     std::vector<Point3f> pLimit(v.size());
     for (size_t i = 0; i < v.size(); ++i) {
         if (v[i]->boundary)
-            pLimit[i] = weightBoundary(v[i], 1.f / 5.f);
+            pLimit[i] = weightBoundary(v[i], Float(1) / Float(5));
         else
             pLimit[i] = weightOneRing(v[i], loopGamma(v[i]->valence()));
     }
@@ -351,7 +351,7 @@ TriangleMesh *LoopSubdivide(const Transform *renderFromObject, bool reverseOrien
                 T = Vector3f(-1 * pRing[0] + 2 * pRing[1] + 2 * pRing[2] + -1 * pRing[3] +
                              -2 * vertex->p);
             else {
-                Float theta = Pi / float(valence - 1);
+                Float theta = Pi / Float(valence - 1);
                 T = Vector3f(std::sin(theta) * (pRing[0] + pRing[valence - 1]));
                 for (int k = 1; k < valence - 1; ++k) {
                     Float wt = (2 * std::cos(theta) - 2) * std::sin((k)*theta);
@@ -360,7 +360,10 @@ TriangleMesh *LoopSubdivide(const Transform *renderFromObject, bool reverseOrien
                 T = -T;
             }
         }
-        Ns.push_back(Normal3f(Cross(S, T)));
+        Normal3f n = Normal3f(Cross(T, S));
+        if (LengthSquared(n) > 0)
+            n = Normalize(n);
+        Ns.push_back(n);
     }
 
     // Create triangle mesh from subdivision mesh
