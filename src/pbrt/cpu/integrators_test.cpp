@@ -11,6 +11,7 @@
 #include <pbrt/filters.h>
 #include <pbrt/lights.h>
 #include <pbrt/materials.h>
+#include <pbrt/media.h>
 #include <pbrt/options.h>
 #include <pbrt/parser.h>
 #include <pbrt/pbrt.h>
@@ -748,6 +749,83 @@ Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-10 -10 0  10 -
     Float wfD1 = AvgAll(RenderTestScene(depth1Scene, inTestDir("iss39_d1.exr"), true));
     ASSERT_GT(refD1, 0.1f);
     EXPECT_NEAR(wfD1 / refD1, 1.f, 0.05f);
+
+    // 70 stacked null interface planes (> legacy +64 cap) with maxdepth 2.
+    std::string planes70 = R"(
+LookAt 0 0 -80  0 0 0  0 1 0
+Camera "perspective" "float fov" 20
+Sampler "independent" "integer pixelsamples" 16
+Integrator "volpath" "integer maxdepth" 2
+Film "rgb" "integer xresolution" 4 "integer yresolution" 4 "string filename" "$OUT$"
+  "string sensor" "cie1931"
+PixelFilter "box"
+WorldBegin
+LightSource "infinite" "spectrum L" [300 1 800 1]
+Material "interface"
+)";
+    for (int i = 0; i < 70; ++i) {
+        Float z = -71.f + float(i);
+        planes70 += StringPrintf(
+            "Shape \"trianglemesh\" \"integer indices\" [0 1 2 0 2 3] "
+            "\"point3 P\" [-50 -50 %.1f  50 -50 %.1f  50 50 %.1f  -50 50 %.1f]\n",
+            z, z, z, z);
+    }
+    planes70 += R"(
+Material "diffuse" "spectrum reflectance" [300 0.8 800 0.8]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-50 -50 0  50 -50 0  50 50 0  -50 50 0]
+)";
+    Float ref70 = AvgAll(RenderTestScene(planes70, inTestDir("iss39_p70.exr"), false));
+    Float wf70 = AvgAll(RenderTestScene(planes70, inTestDir("iss39_p70.exr"), true));
+    ASSERT_GT(ref70, 0.1f);
+    EXPECT_NEAR(wf70 / ref70, 1.f, 0.05f);
+
+    // 64 null planes + scattering medium sphere + pure red light (maxdepth 1):
+    // catches shadowRayQueue leak/wavelength corruption at wavefrontDepth == maxIters.
+    for (int spp : {1, 2}) {
+        std::string leakScene = StringPrintf(R"(
+LookAt 0 0 -75  0 0 0  0 1 0
+Camera "perspective" "float fov" 1.5
+Sampler "independent" "integer pixelsamples" %d
+Integrator "volpath" "integer maxdepth" 1
+Film "rgb" "integer xresolution" 16 "integer yresolution" 16 "string filename" "$OUT$"
+  "string sensor" "cie1931"
+PixelFilter "box"
+WorldBegin
+LightSource "point" "point3 from" [0 0 -2] "rgb I" [50 0 0]
+Material "interface"
+)",
+                                             spp);
+        for (int i = 0; i < 64; ++i) {
+            Float z = -66.f + float(i);
+            leakScene += StringPrintf(
+                "Shape \"trianglemesh\" \"integer indices\" [0 1 2 0 2 3] "
+                "\"point3 P\" [-50 -50 %.1f  50 -50 %.1f  50 50 %.1f  -50 50 %.1f]\n",
+                z, z, z, z);
+        }
+        leakScene += R"(
+MakeNamedMedium "m" "string type" "homogeneous" "spectrum sigma_a" [300 0 800 0] "spectrum sigma_s" [300 0.5 800 0.5]
+MediumInterface "m" ""
+Shape "sphere" "float radius" 1.5
+)";
+        Image refImg = RenderTestScene(leakScene, inTestDir("iss39_leak.exr"), false);
+        Image wfImg = RenderTestScene(leakScene, inTestDir("iss39_leak.exr"), true);
+        refImg = refImg.SelectChannels(refImg.GetChannelDesc({"R", "G", "B"}));
+        wfImg = wfImg.SelectChannels(wfImg.GetChannelDesc({"R", "G", "B"}));
+        auto avgCh = [](const Image &im, int ch) {
+            double s = 0;
+            int n = im.Resolution().x * im.Resolution().y;
+            for (int y = 0; y < im.Resolution().y; ++y)
+                for (int x = 0; x < im.Resolution().x; ++x)
+                    s += im.GetChannel(Point2i(x, y), ch);
+            return n > 0 ? Float(s / n) : Float(0);
+        };
+        Float refR = avgCh(refImg, 0), wfR = avgCh(wfImg, 0);
+        Float wfG = avgCh(wfImg, 1), wfB = avgCh(wfImg, 2);
+        EXPECT_GT(refR, 0.3f) << "spp=" << spp;
+        EXPECT_GT(wfR, 0.3f) << "spp=" << spp;
+        EXPECT_LT(std::abs(wfG), 0.05f * wfR) << "spp=" << spp;
+        EXPECT_LT(std::abs(wfB), 0.05f * wfR) << "spp=" << spp;
+    }
 }
 
 TEST(Wavefront, DiffuseTransmissionMatchesVolPath) {
@@ -795,40 +873,139 @@ Shape "trianglemesh" "integer indices" [0 1 2 0 2 3] "point3 P" [-4 -4 0  4 -4 0
     Float wfB = AvgAll(RenderTestScene(bothRT, inTestDir("iss39_dtb.exr"), true));
     ASSERT_GT(refB, 0.1f);
     EXPECT_NEAR(wfB / refB, 1.f, 0.05f);
+
+    // High-coordinate offset-sign discriminator (fails if IsTransmissive && IsReflective bug returns):
+    // Camera at origin looking at z = 100 (z_render == 100, pError.z == gamma(7)*100).
+    // Point light at z = 100 + 0.5*d:
+    // - pureTrans offsets ctx.pi to 100 + d (> zLight) -> wi.z < 0 (same hemisphere as wo) -> 0.
+    // - both keeps ctx.pi at 100 (< zLight) -> wi.z > 0 (transmitted, T=0.8) -> bright.
+    Float d = gamma(7) * Float(100);
+    Float zLight = Float(100) + Float(0.5) * d;
+    Float emitI = Float(2) / d;
+    auto makeOffsetScene = [&](const char *refl, const char *trans) {
+        return StringPrintf(R"(
+LookAt 0 0 0  0 0 100  0 1 0
+Camera "perspective" "float fov" 0.2
+Sampler "independent" "integer pixelsamples" 16
+Integrator "volpath" "string lightsampler" "uniform" "integer maxdepth" 1
+Film "rgb" "integer xresolution" 4 "integer yresolution" 4 "string filename" "$OUT$"
+  "string sensor" "cie1931"
+PixelFilter "box"
+WorldBegin
+LightSource "point" "point3 from" [0.5 0 %.17g] "spectrum I" [300 1 800 1] "float scale" %.17g
+Material "diffusetransmission" "spectrum reflectance" [300 %s 800 %s] "spectrum transmittance" [300 %s 800 %s]
+Shape "trianglemesh" "integer indices" [0 1 2 0 2 3]
+  "point3 P" [-0.2 -0.2 100  0.2 -0.2 100  0.2 0.2 100  -0.2 0.2 100]
+)",
+                            double(zLight), double(emitI), refl, refl, trans, trans);
+    };
+    std::string offPure = makeOffsetScene("0", "0.8");
+    std::string offBoth = makeOffsetScene("0.05", "0.8");
+    Float refOP = AvgAll(RenderTestScene(offPure, inTestDir("iss39_op.exr"), false));
+    Float wfOP = AvgAll(RenderTestScene(offPure, inTestDir("iss39_op.exr"), true));
+    EXPECT_LT(refOP, 1e-6f);
+    EXPECT_LT(wfOP, 1e-6f);
+
+    Float refOB = AvgAll(RenderTestScene(offBoth, inTestDir("iss39_ob.exr"), false));
+    Float wfOB = AvgAll(RenderTestScene(offBoth, inTestDir("iss39_ob.exr"), true));
+    ASSERT_GT(refOB, 0.2f);
+    EXPECT_NEAR(wfOB / refOB, 1.f, 0.05f);
 }
 
 TEST(VolPath, TransparentAreaLightMIS) {
+    // ISS-40: Transparent emitting sphere around a diffuse disk, with a bright
+    // opaque sphere light behind it. With the in-place `r_l *= p_l` bug,
+    // evaluating the transparent emitter corrupts `r_l` for the second light
+    // and inflates the disk radiance from ~1.00x to ~1.61x of the reference.
+    auto renderCase = [](bool withMedium, bool transEmits) -> Float {
+        Allocator alloc;
+        Transform identity;
+        Transform outerXf = Translate(Vector3f(0, 0, 0.5));
+        Transform outerInv = Inverse(outerXf);
+        Transform light2Xf = Translate(Vector3f(0, 0, -2.3));
+        Transform light2Inv = Inverse(light2Xf);
+
+        static ConstantSpectrum zeroSpec(0.f);
+        static ConstantSpectrum halfSpec(0.5f);
+        static ConstantSpectrum oneSpec(1.f);
+        static ConstantSpectrum sigSSpec(0.05f);
+        Float photoInv = Float(1) / SpectrumToPhotometric(&oneSpec);
+
+        Medium med = nullptr;
+        if (withMedium)
+            med = alloc.new_object<HomogeneousMedium>(&zeroSpec, &sigSSpec, Float(1),
+                                                      &zeroSpec, Float(0), Float(0),
+                                                      alloc);
+
+        MediumInterface diskMI(med, med);
+        MediumInterface outerMI(med, nullptr);
+        MediumInterface vacMI(nullptr, nullptr);
+
+        Shape disk = new Disk(&identity, &identity, true, Float(0.5), Float(0.5),
+                              Float(0), Float(360));
+        Shape outerSphere = new Sphere(&outerXf, &outerInv, false, Float(2), Float(-2),
+                                       Float(2), Float(360));
+        Shape light2Sphere = new Sphere(&light2Xf, &light2Inv, false, Float(0.6),
+                                        Float(-0.6), Float(0.6), Float(360));
+
+        Material diffuseMat = new DiffuseMaterial(
+            new SpectrumConstantTexture(&halfSpec), nullptr, nullptr);
+        Material blackMat = new DiffuseMaterial(
+            new SpectrumConstantTexture(&zeroSpec), nullptr, nullptr);
+
+        std::vector<Light> lights;
+        Light transLight = nullptr;
+        if (transEmits) {
+            transLight = new DiffuseAreaLight(outerXf, outerMI, &oneSpec,
+                                              Float(0.01) * photoInv, outerSphere,
+                                              nullptr, Image(), nullptr, true);
+            lights.push_back(transLight);
+        }
+        Light brightLight = new DiffuseAreaLight(light2Xf, vacMI, &oneSpec,
+                                                 Float(100) * photoInv, light2Sphere,
+                                                 nullptr, Image(), nullptr, true);
+        lights.push_back(brightLight);
+
+        std::vector<Primitive> prims;
+        prims.push_back(new GeometricPrimitive(disk, diffuseMat, nullptr, diskMI));
+        prims.push_back(new GeometricPrimitive(outerSphere, Material(), transLight,
+                                               outerMI));
+        prims.push_back(
+            new GeometricPrimitive(light2Sphere, blackMat, brightLight, vacMI));
+        Primitive bvh = new BVHAggregate(std::move(prims));
+
+        Point2i res(4, 4);
+        Filter filter = new BoxFilter(Vector2f(0.5f, 0.5f));
+        FilmBaseParameters fp(res, Bounds2i(Point2i(0, 0), res), filter, Float(1),
+                              PixelSensor::CreateDefault(), inTestDir("iss40_mis.pfm"));
+        RGBFilm *film = new RGBFilm(fp, RGBColorSpace::sRGB);
+        CameraBaseParameters cbp(CameraTransform(AnimatedTransform(identity)), film, med,
+                                 {}, nullptr);
+        PerspectiveCamera *camera = new PerspectiveCamera(
+            cbp, Float(40), Bounds2f(Point2f(-1, -1), Point2f(1, 1)), Float(0),
+            Float(1e6));
+        IndependentSampler sampler(64);
+        VolPathIntegrator integrator(2, camera, &sampler, bvh, lights, "uniform");
+        integrator.Render();
+
+        ImageMetadata meta;
+        Image img = film->GetImage(&meta, Float(1));
+        for (int y = 0; y < res.y; ++y)
+            for (int x = 0; x < res.x; ++x)
+                for (int c = 0; c < 3; ++c) {
+                    Float v = img.GetChannel(Point2i(x, y), c);
+                    EXPECT_TRUE(std::isfinite(v))
+                        << "withMedium=" << withMedium << " transEmits=" << transEmits;
+                }
+        return AvgAll(img);
+    };
+
     for (bool withMedium : {false, true}) {
-        std::string medDef =
-            withMedium
-                ? "MakeNamedMedium \"m\" \"string type\" \"homogeneous\" \"spectrum sigma_a\" [300 0 800 0] \"spectrum sigma_s\" [300 0.01 800 0.01]\nMediumInterface \"m\" \"\"\n"
-                : "";
-        std::string medSphere = withMedium ? "MediumInterface \"m\" \"m\"\n" : "";
-        std::string scene =
-            "LookAt 0 0 -1.5  0 0 0  0 1 0\n" + medDef +
-            "Camera \"perspective\" \"float fov\" 60\n"
-            "Sampler \"independent\" \"integer pixelsamples\" 64\n"
-            "Integrator \"volpath\" \"string lightsampler\" \"uniform\" \"integer maxdepth\" 3\n"
-            "Film \"rgb\" \"integer xresolution\" 16 \"integer yresolution\" 16 \"string filename\" \"$OUT$\" \"string sensor\" \"cie1931\"\n"
-            "PixelFilter \"box\"\n"
-            "WorldBegin\n"
-            "LightSource \"infinite\" \"spectrum L\" [300 10 800 10]\n"
-            "AttributeBegin\n"
-            "  ReverseOrientation\n" +
-            medSphere +
-            "  Material \"interface\"\n"
-            "  AreaLightSource \"diffuse\" \"spectrum L\" [300 0.1 800 0.1]\n"
-            "  Shape \"sphere\" \"float radius\" 2\n"
-            "AttributeEnd\n"
-            "AttributeBegin\n" +
-            medSphere +
-            "  Material \"diffuse\" \"spectrum reflectance\" [300 0.5 800 0.5]\n"
-            "  Shape \"sphere\" \"float radius\" 0.5\n"
-            "AttributeEnd\n";
-        Image img = RenderTestScene(scene, inTestDir("iss40_mis.exr"), false);
-        Float background = img.GetChannel(Point2i(0, 0), 1);
-        ASSERT_GT(background, 0.5f) << "withMedium=" << withMedium;
-        Float ratio = CenterAvgG(img) / background;
-        EXPECT_NEAR(ratio, 0.5f, 0.04f) << "withMedium=" << withMedium;
+        Float meanRef = renderCase(withMedium, false);
+        Float meanTrans = renderCase(withMedium, true);
+        ASSERT_GT(meanRef, 0.5f) << "withMedium=" << withMedium;
+        EXPECT_NEAR(meanTrans / meanRef, 1.f, 0.08f)
+            << "withMedium=" << withMedium << " meanRef=" << meanRef
+            << " meanTrans=" << meanTrans;
     }
 }

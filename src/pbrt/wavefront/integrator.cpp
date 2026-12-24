@@ -371,7 +371,9 @@ Float WavefrontPathIntegrator::Render() {
                    PBRT_CPU_GPU_LAMBDA() { stats->cameraRays += cameraRayQueue->Size(); });
 
                 // Trace rays and estimate radiance up to maximum ray depth
-                int maxIters = haveMedia ? maxDepth + 64 : maxDepth;
+                int maxIters = haveMedia
+                                   ? (Options->useGPU ? maxDepth + 64 : maxDepth + 4096)
+                                   : maxDepth;
                 for (int wavefrontDepth = 0; wavefrontDepth <= maxIters; ++wavefrontDepth) {
                     if (wavefrontDepth > 0 && !Options->useGPU &&
                         CurrentRayQueue(wavefrontDepth)->Size() == 0)
@@ -381,6 +383,8 @@ Float WavefrontPathIntegrator::Render() {
                     Do(
                        "Reset queues before tracing rays", PBRT_CPU_GPU_LAMBDA() {
                            nextQueue->Reset();
+                           if (shadowRayQueue)
+                               shadowRayQueue->Reset();
                            // Reset queues before tracing next batch of rays
                            if (mediumSampleQueue)
                                mediumSampleQueue->Reset();
@@ -425,8 +429,11 @@ Float WavefrontPathIntegrator::Render() {
 
                     HandleEmissiveIntersection();
 
-                    if (wavefrontDepth == maxIters)
+                    if (wavefrontDepth == maxIters) {
+                        if (haveMedia)
+                            TraceShadowRays(wavefrontDepth);
                         break;
+                    }
 
                     EvaluateMaterialsAndBSDFs(wavefrontDepth, cameraMotion);
 
