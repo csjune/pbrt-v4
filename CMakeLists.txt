@@ -144,8 +144,9 @@ else ()
   message (STATUS "Found -lprofiler: ${PROFILE_LIB}")
 endif ()
 
-if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_VERSION GREATER_EQUAL 14)
-  message (STATUS "Disabling -ffp-contract (thanks, clang 14!)")
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR
+    (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_VERSION GREATER_EQUAL 14))
+  message (STATUS "Disabling -ffp-contract (explicit FMA only)")
   list (APPEND PBRT_CXX_FLAGS "-ffp-contract=off")
 endif ()
 
