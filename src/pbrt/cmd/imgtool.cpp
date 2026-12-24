@@ -1056,7 +1056,7 @@ int error(std::vector<std::string> args) {
         }
 
     // MSE is the average over all of the pixels
-    double error = sumError / (filenames.size() - 1);
+    double error = sumError / filenames.size();
     printf("%s estimate = %.9g\n", metric.c_str(), error);
 
     if (!errorFile.empty() && !errorImage.Write(errorFile)) {
@@ -1860,7 +1860,7 @@ int convert(std::vector<std::string> args) {
                     if (y + dy < 0 || y + dy >= res.y)
                         continue;
                     for (int dx = -1; dx <= 1; ++dx) {
-                        if (x + dx < 0 || x + dx > res.x)
+                        if (x + dx < 0 || x + dx >= res.x)
                             continue;
                         neighbors[validNeighbors++] = image.GetChannels({x + dx, y + dy});
                     }
@@ -1971,8 +1971,8 @@ int convert(std::vector<std::string> args) {
         if (outMetadata.pixelBounds && outMetadata.fullResolution) {
             // Flip the pixel bounds in the metadata as well
             int by[2] = {
-                outMetadata.fullResolution->y - 1 - outMetadata.pixelBounds->pMax.y,
-                outMetadata.fullResolution->y - 1 - outMetadata.pixelBounds->pMin.y};
+                outMetadata.fullResolution->y - outMetadata.pixelBounds->pMax.y,
+                outMetadata.fullResolution->y - outMetadata.pixelBounds->pMin.y};
             outMetadata.pixelBounds->pMin.y = by[0];
             outMetadata.pixelBounds->pMax.y = by[1];
         }
@@ -2087,6 +2087,8 @@ int makeemitters(std::vector<std::string> args) {
 
     if (filename.empty())
         usage("makeemitters", "missing image filename");
+    if (downsampleRate <= 0)
+        usage("makeemitters", "--downsample must be positive");
 
     ImageAndMetadata im = Image::Read(filename);
     const Image &image = im.image;
@@ -2103,19 +2105,18 @@ int makeemitters(std::vector<std::string> args) {
     printf("Material \"matte\" \"rgb Kd\" [0 0 0]\n");
     for (int y = 0; y < image.Resolution().y; y += downsampleRate)
         for (int x = 0; x < image.Resolution().x; x += downsampleRate) {
+            int xEnd = std::min(x + downsampleRate, res.x);
+            int yEnd = std::min(y + downsampleRate, res.y);
             ImageChannelValues pSum(rgbDesc.size());
-            for (int dy = 0; dy < downsampleRate; ++dy)
-                for (int dx = 0; dx < downsampleRate; ++dx) {
-                    Point2i pp(x + dx, y + dy);
-                    if (pp.x >= res.x && pp.y >= res.y)
-                        continue;
-
-                    ImageChannelValues p = image.GetChannels(pp, rgbDesc);
+            for (int py = y; py < yEnd; ++py)
+                for (int px = x; px < xEnd; ++px) {
+                    ImageChannelValues p = image.GetChannels({px, py}, rgbDesc);
                     for (int c = 0; c < p.size(); ++c)
                         pSum[c] += p[c];
                 }
+            Float nPixels = Float(int64_t(xEnd - x) * int64_t(yEnd - y));
             for (int c = 0; c < pSum.size(); ++c)
-                pSum[c] /= downsampleRate * downsampleRate;
+                pSum[c] /= nPixels;
 
             printf("AreaLightSource \"diffuse\" \"rgb L\" [ %f %f %f ]\n", pSum[0],
                    pSum[1], pSum[2]);
@@ -2548,11 +2549,11 @@ int main(int argc, char *argv[]) {
         CHECK((bool)rgbDesc);
         Image image = imRead.image.SelectChannels(rgbDesc);
 
-        if (pixel[0] - width < 0 || pixel[0] + width >= image.Resolution().x ||
-            pixel[0] - width < 0 || pixel[0] + width >= image.Resolution().y) {
+        if (width < 0 || pixel[0] - width < 0 || pixel[0] + width >= image.Resolution().x ||
+            pixel[1] - width < 0 || pixel[1] + width >= image.Resolution().y) {
             Error(
                 "%s: pixel (%d, %d) with width %d doesn't work with resolution (%d, %d).",
-                filename, pixel[0], pixel[0], width, image.Resolution().x,
+                filename, pixel[0], pixel[1], width, image.Resolution().x,
                 image.Resolution().y);
             return 1;
         }

@@ -871,22 +871,20 @@ Image Image::JointBilateralFilter(const ImageChannelDesc &toFilterDesc, int half
                     if (y + dy < 0 || y + dy >= resolution.y)
                         continue;
                     for (int dx = -halfWidth + 1; dx < halfWidth; ++dx) {
-                        for (int dx = -halfWidth + 1; dx < halfWidth; ++dx) {
-                            if (x + dx < 0 || x + dx >= resolution.x)
-                                continue;
-                            ImageChannelValues jointOtherChannels =
-                                GetChannels({x + dx, y + dy}, jointDesc);
-                            Float weight = fx[std::abs(dx)] * fy[std::abs(dy)];
-                            for (int c = 0; c < jointDesc.size(); ++c)
-                                weight *= Gaussian(jointPixelChannels[c],
-                                                   jointOtherChannels[c], jointSigma[c]);
-                            weightSum += weight;
+                        if (x + dx < 0 || x + dx >= resolution.x)
+                            continue;
+                        ImageChannelValues jointOtherChannels =
+                            GetChannels({x + dx, y + dy}, jointDesc);
+                        Float weight = fx[std::abs(dx)] * fy[std::abs(dy)];
+                        for (int c = 0; c < jointDesc.size(); ++c)
+                            weight *= Gaussian(jointPixelChannels[c],
+                                               jointOtherChannels[c], jointSigma[c]);
+                        weightSum += weight;
 
-                            ImageChannelValues filterChannels =
-                                GetChannels({x + dx, y + dy}, toFilterDesc);
-                            for (int c = 0; c < filterChannels.size(); ++c)
-                                filteredSum[c] += weight * filterChannels[c];
-                        }
+                        ImageChannelValues filterChannels =
+                            GetChannels({x + dx, y + dy}, toFilterDesc);
+                        for (int c = 0; c < filterChannels.size(); ++c)
+                            filteredSum[c] += weight * filterChannels[c];
                     }
                 }
                 if (weightSum > 0)
@@ -1794,14 +1792,14 @@ static ImageAndMetadata ReadQOI(const std::string &filename, Allocator alloc) {
 }
 
 bool Image::WritePFM(const std::string &filename, const ImageMetadata &metadata) const {
-    FILE *fp = FOpenWrite(filename);
-    if (!fp) {
-        Error("%s: unable to open output PFM file.", filename);
+    if (NChannels() != 3) {
+        Error("%s: only 3-channel images are supported for PFM.", filename);
         return false;
     }
 
-    if (NChannels() != 3) {
-        Error("%s: only 3-channel images are supported for PFM.");
+    FILE *fp = FOpenWrite(filename);
+    if (!fp) {
+        Error("%s: unable to open output PFM file.", filename);
         return false;
     }
 

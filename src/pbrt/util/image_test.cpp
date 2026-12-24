@@ -892,3 +892,49 @@ TEST(MIPMap, TrilinearBetweenLevelsZeroAndOne) {
     EXPECT_EQ(mip.Filter<Float>(st, dAt(0.f), dAt(0.f)), bilerp(0));
     EXPECT_EQ(mip.Filter<Float>(st, dAt(-0.5f), dAt(-0.5f)), bilerp(0));
 }
+
+TEST(Image, WritePFMNonRGBFailsCleanly) {
+    for (auto channels : {std::vector<std::string>{"Y"},
+                          std::vector<std::string>{"R", "G", "B", "A"}}) {
+        std::string path =
+            inTestDir(channels.size() == 1 ? "nonrgb_1ch.pfm" : "nonrgb_4ch.pfm");
+        RemoveFile(path.c_str());
+        Image img(PixelFormat::Float, Point2i(2, 2), channels);
+        EXPECT_FALSE(img.Write(path));
+        EXPECT_FALSE(FileExists(path));
+    }
+}
+
+TEST(Image, JointBilateralFilterExact) {
+    Image img(PixelFormat::Float, Point2i(5, 1), {"Y", "G"});
+    const Float gVals[5] = {0, 0, 0, 10, 10};
+    for (int x = 0; x < 5; ++x)
+        img.SetChannels({x, 0}, {Float(x), gVals[x]});
+    ImageChannelDesc toFilter = img.GetChannelDesc({"Y"});
+    ImageChannelDesc joint = img.GetChannelDesc({"G"});
+    Float xySigma[2] = {1.f, 1.f};
+    ImageChannelValues jointSigma(1, Float(1));
+    Image filtered = img.JointBilateralFilter(toFilter, 2, xySigma, joint, jointSigma);
+    ASSERT_EQ(filtered.Resolution(), Point2i(5, 1));
+    ASSERT_EQ(filtered.NChannels(), 1);
+    double wSum = 0, vSum = 0;
+    for (int dx = -1; dx < 2; ++dx) {
+        int xx = 2 + dx;
+        double w = double(Gaussian(std::abs(dx), 0, 1)) * double(Gaussian(0, 0, 1)) *
+                   double(Gaussian(gVals[xx], 0, 1));
+        wSum += w;
+        vSum += w * xx;
+    }
+    EXPECT_NEAR(filtered.GetChannel({2, 0}, 0), Float(vSum / wSum), 1e-5f);
+
+    Image constImg(PixelFormat::Float, Point2i(5, 3), {"Y", "G"});
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 5; ++x)
+            constImg.SetChannels({x, y}, {Float(3.5), Float(x * 2 + y)});
+    Image constFiltered =
+        constImg.JointBilateralFilter(toFilter, 2, xySigma, joint, jointSigma);
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 5; ++x)
+            EXPECT_NEAR(constFiltered.GetChannel({x, y}, 0), Float(3.5), 1e-5f);
+}
+

@@ -308,3 +308,30 @@ end_header
     EXPECT_GT(count10, 1);
     EXPECT_GT(count30, 2);
 }
+
+TEST(PLY, WriteReadMixedTriQuadFaceIndices) {
+    std::vector<Point3f> p = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {.5f, .5f, 1}};
+    std::vector<Normal3f> n = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 1, 0}};
+    std::vector<Point2f> uv = {{0, 0}, {1, 0}, {1, 1}, {0, 1}, {.5f, .5f}};
+    std::vector<int> tri = {0, 1, 4, 1, 2, 4};
+    std::vector<int> quad = {0, 1, 3, 2};
+    std::vector<int> faceIndices = {7, 8, 9};
+
+    std::string filename = inTestDir("test_write_read_mixed.ply");
+    ASSERT_TRUE(WritePLY(filename, tri, quad, p, n, uv, faceIndices));
+
+    TriQuadMesh mesh = TriQuadMesh::ReadPLY(filename);
+    EXPECT_EQ(0, remove(filename.c_str()));
+
+    EXPECT_EQ(tri, mesh.triIndices);
+    EXPECT_EQ(quad, mesh.quadIndices);
+    EXPECT_EQ((std::vector<int>{7, 8}), mesh.triFaceIndices);
+    EXPECT_EQ((std::vector<int>{9}), mesh.quadFaceIndices);
+
+    mesh.ConvertToOnlyTriangles();
+    EXPECT_TRUE(mesh.quadIndices.empty());
+    ASSERT_EQ(12u, mesh.triIndices.size());
+    EXPECT_EQ((std::vector<int>{0, 1, 4, 1, 2, 4, 0, 1, 2, 0, 2, 3}), mesh.triIndices);
+    EXPECT_EQ((std::vector<int>{7, 8, 9, 9}), mesh.triFaceIndices);
+}
+

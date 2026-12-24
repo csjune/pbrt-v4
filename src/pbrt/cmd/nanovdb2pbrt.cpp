@@ -52,6 +52,7 @@ static void usage(const std::string &msg = {}) {
 
 Options:
   --grid <name>        Name of grid to extract. Default: "density"
+  --downsample <n>     Downsample grid by 2^n in each dimension. Default: 0
 )");
     exit(msg.empty() ? 0 : 1);
 }
@@ -86,6 +87,8 @@ int main(int argc, char *argv[]) {
 
     if (filename.empty())
         usage("must specify a nanovdb filename");
+    if (downsample < 0)
+        usage("--downsample must be non-negative");
 
     Allocator alloc;
     nanovdb::GridHandle<NanoVDBBuffer> nanoGrid =
@@ -100,17 +103,49 @@ int main(int argc, char *argv[]) {
 
     std::vector<Float> values;
 
-    int x0 = floatGrid->indexBBox().min()[0], x1 = floatGrid->indexBBox().max()[0]+1;
-    int y0 = floatGrid->indexBBox().min()[1], y1 = floatGrid->indexBBox().max()[1]+1;
-    int z0 = floatGrid->indexBBox().min()[2], z1 = floatGrid->indexBBox().max()[2]+1;
+    int64_t x0 = floatGrid->indexBBox().min()[0];
+    int64_t x1 = int64_t(floatGrid->indexBBox().max()[0]) + 1;
+    int64_t y0 = floatGrid->indexBBox().min()[1];
+    int64_t y1 = int64_t(floatGrid->indexBBox().max()[1]) + 1;
+    int64_t z0 = floatGrid->indexBBox().min()[2];
+    int64_t z1 = int64_t(floatGrid->indexBBox().max()[2]) + 1;
 
-    for (int z = z0; z <= z1; ++z)
-        for (int y = y0; y <= y1; ++y)
-            for (int x = x0; x <= x1; ++x) {
-                values.push_back(floatGrid->tree().getValue({x, y, z}));
+    int64_t step = (downsample > 0) ? (int64_t(1) << std::min(downsample, 30)) : 1;
+    int64_t nx = (1 + x1 - x0 + step - 1) / step;
+    int64_t ny = (1 + y1 - y0 + step - 1) / step;
+    int64_t nz = (1 + z1 - z0 + step - 1) / step;
+
+    if (step == 1) {
+        for (int64_t z = z0; z <= z1; ++z)
+            for (int64_t y = y0; y <= y1; ++y)
+                for (int64_t x = x0; x <= x1; ++x)
+                    values.push_back(floatGrid->tree().getValue(
+                        {int(x), int(y), int(z)}));
+    } else {
+        for (int64_t z = z0; z <= z1; z += step) {
+            int64_t ze = std::min(z + step - 1, z1);
+            for (int64_t y = y0; y <= y1; y += step) {
+                int64_t ye = std::min(y + step - 1, y1);
+                for (int64_t x = x0; x <= x1; x += step) {
+                    int64_t xe = std::min(x + step - 1, x1);
+                    double acc = 0.0;
+                    int64_t nBox = 0;
+                    for (int64_t zz = z; zz <= ze; ++zz)
+                        for (int64_t yy = y; yy <= ye; ++yy)
+                            for (int64_t xx = x; xx <= xe; ++xx) {
+                                acc += double(floatGrid->tree().getValue(
+                                    {int(xx), int(yy), int(zz)}));
+                                ++nBox;
+                            }
+                    values.push_back(nBox > 0 ? Float(float(acc / double(nBox)))
+                                              : Float(0));
+                }
             }
+        }
+    }
 
-    printf("\"integer nx\" %d \"integer ny\" %d  \"integer nz\" %d\n", 1+x1-x0, 1+y1-y0, 1+z1-z0);
+    printf("\"integer nx\" %lld \"integer ny\" %lld  \"integer nz\" %lld\n",
+           (long long)nx, (long long)ny, (long long)nz);
     printf("\t\"point3 p0\" [ %f %f %f ] \"point3 p1\" [ %f %f %f ]\n",
            bounds.pMin.x, bounds.pMin.y, bounds.pMin.z,
            bounds.pMax.x, bounds.pMax.y, bounds.pMax.z);

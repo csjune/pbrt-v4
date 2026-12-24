@@ -133,6 +133,8 @@ bool WritePLY(std::string filename, pstd::span<const int> triIndices,
     }
 
     int nTriangles = triIndices.size() / 3, nQuads = quadIndices.size() / 4;
+    if (!faceIndices.empty())
+        CHECK_EQ(faceIndices.size(), nTriangles + nQuads);
     ply_add_element(plyFile, "face", nTriangles + nQuads);
     ply_add_list_property(plyFile, "vertex_indices", PLY_UINT8, PLY_INT);
     if (!faceIndices.empty())
@@ -165,12 +167,13 @@ bool WritePLY(std::string filename, pstd::span<const int> triIndices,
     }
     for (int i = 0; i < nQuads; ++i) {
         ply_write(plyFile, 4);
+        // Un-swap bilinear patch order [0, 1, 3, 2] back to cyclic PLY order.
         ply_write(plyFile, quadIndices[4 * i]);
         ply_write(plyFile, quadIndices[4 * i + 1]);
-        ply_write(plyFile, quadIndices[4 * i + 2]);
         ply_write(plyFile, quadIndices[4 * i + 3]);
+        ply_write(plyFile, quadIndices[4 * i + 2]);
         if (!faceIndices.empty())
-            ply_write(plyFile, faceIndices[i]);
+            ply_write(plyFile, faceIndices[nTriangles + i]);
     }
 
     ply_close(plyFile);

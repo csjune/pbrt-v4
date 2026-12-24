@@ -299,7 +299,8 @@ bool CyHair::Load(const char *filename) {
 
   // Build strand offset table.
   strand_offsets_.resize(num_strands_);
-  strand_offsets_[0] = 0;
+  if (num_strands_ > 0)
+    strand_offsets_[0] = 0;
   for (size_t i = 1; i < num_strands_; i++) {
     int num_segments = segments_.empty() ? default_segments_ : segments_[i - 1];
     strand_offsets_[i] =
@@ -338,24 +339,29 @@ bool CyHair::ToCubicBezierCurves(std::vector<float> *vertices,
     }
 
     int num_segments = segments_.empty() ? default_segments_ : segments_[i];
-    if (num_segments < 2) {
+    if (num_segments < 1) {
+      continue;
+    }
+
+    size_t num_points = static_cast<size_t>(num_segments) + 1;
+    size_t soff = static_cast<size_t>(strand_offsets_[i]);
+    if (soff + num_points < soff || soff + num_points > total_points_) {
       continue;
     }
 
     std::vector<real3> segment_points;
-    for (size_t k = 0; k < static_cast<size_t>(num_segments); k++) {
-      // Zup -> Yup
-      real3 p(points_[3 * (strand_offsets_[i] + k) + 0],
-              points_[3 * (strand_offsets_[i] + k) + 2],
-              points_[3 * (strand_offsets_[i] + k) + 1]);
+    segment_points.reserve(num_points);
+    for (size_t k = 0; k < num_points; k++) {
+      // Proper Z-up -> Y-up right-handed rotation (-90 deg about +X): (x, z, -y)
+      real3 p(points_[3 * (soff + k) + 0],
+              points_[3 * (soff + k) + 2],
+              -points_[3 * (soff + k) + 1]);
       segment_points.push_back(p);
     }
 
-    // Skip both endpoints
-    for (int s = 1; s < num_segments - 1; s++) {
-      int seg_idx = s - 1;
+    for (int seg_idx = 0; seg_idx < num_segments; seg_idx++) {
       real3 q[4];
-      CamullRomToCubicBezier(q, segment_points.data(), num_segments, seg_idx);
+      CamullRomToCubicBezier(q, segment_points.data(), static_cast<int>(num_points), seg_idx);
 
       vertices->push_back(vertex_scale[0] * q[0].x + vertex_translate[0]);
       vertices->push_back(vertex_scale[1] * q[0].y + vertex_translate[1]);

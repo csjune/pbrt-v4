@@ -208,13 +208,12 @@ static pstd::optional<std::vector<Point2f>> GenerateSamples(std::string samplerN
         ZSobolSampler sampler(spp, {n, n}, RandomizeStrategy::Owen, Options->seed);
 
         for (int y = 0; y < n; ++y)
-            for (int x = 0; x < n; ++x) {
-                sampler.StartPixelSample({x, y}, 0, 0);
+            for (int x = 0; x < n; ++x)
                 for (int s = 0; s < spp; ++s) {
+                    sampler.StartPixelSample({x, y}, s, 0);
                     Point2f u = sampler.Get2D();
                     points.push_back(Point2f((x + u[0]) / n, (y + u[1]) / n));
                 }
-            }
     } else {
         Sampler sampler = [&]() -> Sampler {
             if (samplerName == "independent")
@@ -328,6 +327,7 @@ int main(int argc, char *argv[]) {
 #endif
 
     int actualNSets = 0;
+    int64_t totalPoints = 0;
     while (true) {
         Options->seed = MixBits(actualNSets);
 
@@ -337,6 +337,7 @@ int main(int argc, char *argv[]) {
         if (!points)
             break;
         ++actualNSets;
+        totalPoints += points->size();
 
 #ifdef PBRT_BUILD_GPU_RENDERER
         UpdatePowerSpectrum(*points, pspec);
@@ -370,14 +371,15 @@ int main(int argc, char *argv[]) {
     GPUWait();
 #endif  // PBRT_BUILD_GPU_RENDERER
 
-    ParallelFor(0, res, [&](int y) {
-        for (int x = 0; x < res; ++x) {
-            // Early float cast so no integer overflow...
-            pspec->SetChannel(
-                {x, y}, 0,
-                (pspec->GetChannel({x, y}, 0) / (Float(nPoints) * Float(actualNSets))));
-        }
-    });
+    if (totalPoints > 0) {
+        ParallelFor(0, res, [&](int y) {
+            for (int x = 0; x < res; ++x) {
+                pspec->SetChannel(
+                    {x, y}, 0,
+                    (pspec->GetChannel({x, y}, 0) / Float(totalPoints)));
+            }
+        });
+    }
 
     progress.Done();
 

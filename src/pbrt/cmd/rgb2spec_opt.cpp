@@ -794,17 +794,16 @@ int main(int argc, char **argv) {
                "sRGB,eRGB,XYZ,ProPhotoRGB,ACES2065_1,REC2020,DCI_P3\n");
         exit(-1);
     }
-    Gamut gamut = SRGB;
-    if (argc > 3)
-        gamut = parse_gamut(argv[3]);
+    const char *gamutName = (argc > 3) ? argv[3] : "sRGB";
+    Gamut gamut = parse_gamut(gamutName);
     if (gamut == NO_GAMUT) {
-        fprintf(stderr, "Could not parse gamut `%s'!\n", argv[3]);
+        fprintf(stderr, "Could not parse gamut `%s'!\n", gamutName);
         exit(-1);
     }
     init_tables(gamut);
 
     const int res = atoi(argv[1]);
-    if (res == 0) {
+    if (res < 2) {
         printf("Invalid resolution!\n");
         exit(-1);
     }
@@ -812,7 +811,7 @@ int main(int argc, char **argv) {
     int nThreads = AvailableCores();
     threadPool = std::make_unique<ThreadPool>(nThreads);
 
-    printf("Optimizing %s spectra...\n", argv[3]);
+    printf("Optimizing %s spectra...\n", gamutName);
     fflush(stdout);
 
     float *scale = new float[res];
@@ -881,13 +880,13 @@ int main(int argc, char **argv) {
     if (f == nullptr)
         throw std::runtime_error("Could not create file!");
     fprintf(f, "namespace pbrt {\n");
-    fprintf(f, "extern const int %sToSpectrumTable_Res = %d;\n", argv[3], res);
-    fprintf(f, "extern const float %sToSpectrumTable_Scale[%d] = {\n", argv[3], res);
+    fprintf(f, "extern const int %sToSpectrumTable_Res = %d;\n", gamutName, res);
+    fprintf(f, "extern const float %sToSpectrumTable_Scale[%d] = {\n", gamutName, res);
     for (int i = 0; i < res; ++i)
         fprintf(f, "%.9g, ", scale[i]);
     fprintf(f, "};\n");
     fprintf(f, "extern const float %sToSpectrumTable_Data[3][%d][%d][%d][3] = {\n",
-            argv[3], res, res, res);
+            gamutName, res, res, res);
     const float *ptr = out;
     for (int maxc = 0; maxc < 3; ++maxc) {
         fprintf(f, "{ ");
