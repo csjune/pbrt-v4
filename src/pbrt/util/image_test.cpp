@@ -908,8 +908,10 @@ TEST(Image, WritePFMNonRGBFailsCleanly) {
 TEST(Image, JointBilateralFilterExact) {
     Image img(PixelFormat::Float, Point2i(5, 1), {"Y", "G"});
     const Float gVals[5] = {0, 0, 0, 10, 10};
-    for (int x = 0; x < 5; ++x)
-        img.SetChannels({x, 0}, {Float(x), gVals[x]});
+    for (int x = 0; x < 5; ++x) {
+        Float vals[2] = {Float(x), gVals[x]};
+        img.SetChannels({x, 0}, vals);
+    }
     ImageChannelDesc toFilter = img.GetChannelDesc({"Y"});
     ImageChannelDesc joint = img.GetChannelDesc({"G"});
     Float xySigma[2] = {1.f, 1.f};
@@ -929,8 +931,10 @@ TEST(Image, JointBilateralFilterExact) {
 
     Image constImg(PixelFormat::Float, Point2i(5, 3), {"Y", "G"});
     for (int y = 0; y < 3; ++y)
-        for (int x = 0; x < 5; ++x)
-            constImg.SetChannels({x, y}, {Float(3.5), Float(x * 2 + y)});
+        for (int x = 0; x < 5; ++x) {
+            Float vals[2] = {Float(3.5), Float(x * 2 + y)};
+            constImg.SetChannels({x, y}, vals);
+        }
     Image constFiltered =
         constImg.JointBilateralFilter(toFilter, 2, xySigma, joint, jointSigma);
     for (int y = 0; y < 3; ++y)
