@@ -371,13 +371,22 @@ Float WavefrontPathIntegrator::Render() {
                    PBRT_CPU_GPU_LAMBDA() { stats->cameraRays += cameraRayQueue->Size(); });
 
                 // Trace rays and estimate radiance up to maximum ray depth
-                int maxIters = haveMedia
-                                   ? (Options->useGPU ? maxDepth + 64 : maxDepth + 4096)
-                                   : maxDepth;
+                int maxIters = haveMedia ? maxDepth + 4096 : maxDepth;
                 for (int wavefrontDepth = 0; wavefrontDepth <= maxIters; ++wavefrontDepth) {
-                    if (wavefrontDepth > 0 && !Options->useGPU &&
-                        CurrentRayQueue(wavefrontDepth)->Size() == 0)
-                        break;
+                    if (wavefrontDepth > 0) {
+                        if (!Options->useGPU) {
+                            if (CurrentRayQueue(wavefrontDepth)->Size() == 0)
+                                break;
+                        }
+#ifdef PBRT_BUILD_GPU_RENDERER
+                        else if (wavefrontDepth > maxDepth &&
+                                 ((wavefrontDepth - maxDepth) & 7) == 1) {
+                            GPUWait();
+                            if (CurrentRayQueue(wavefrontDepth)->Size() == 0)
+                                break;
+                        }
+#endif
+                    }
                     // Reset queues before tracing rays
                     RayQueue *nextQueue = NextRayQueue(wavefrontDepth);
                     Do(
