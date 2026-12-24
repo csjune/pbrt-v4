@@ -60,12 +60,14 @@ TextureMapping2D TextureMapping2D::Create(const ParameterDictionary &parameters,
         return alloc.new_object<SphericalMapping>(Inverse(renderFromTexture));
     else if (type == "cylindrical")
         return alloc.new_object<CylindricalMapping>(Inverse(renderFromTexture));
-    else if (type == "planar")
-        return alloc.new_object<PlanarMapping>(
-            Inverse(renderFromTexture),
-            parameters.GetOneVector3f("v1", Vector3f(1, 0, 0)),
-            parameters.GetOneVector3f("v2", Vector3f(0, 1, 0)),
-            parameters.GetOneFloat("udelta", 0.f), parameters.GetOneFloat("vdelta", 0.f));
+    else if (type == "planar") {
+        Vector3f v1 = parameters.GetOneVector3f("v1", Vector3f(1, 0, 0));
+        Vector3f v2 = parameters.GetOneVector3f("v2", Vector3f(0, 1, 0));
+        Float udelta = parameters.GetOneFloat("udelta", 0.f);
+        Float vdelta = parameters.GetOneFloat("vdelta", 0.f);
+        return alloc.new_object<PlanarMapping>(Inverse(renderFromTexture), v1, v2, udelta,
+                                                 vdelta);
+    }
     else {
         Error(loc, "2D texture mapping \"%s\" unknown", type);
         return alloc.new_object<UVMapping>();

@@ -3235,8 +3235,10 @@ void SPPMIntegrator::Render() {
 
                     // Sample BSDF _fr_ and direction _wi_ for reflected photon
                     Vector3f wo = -photonRay.d;
+                    Float uComponent = Sample1D();
+                    Point2f uDirection = Sample2D();
                     pstd::optional<BSDFSample> bs = photonBSDF.Sample_f(
-                        wo, Sample1D(), Sample2D(), TransportMode::Importance);
+                        wo, uComponent, uDirection, TransportMode::Importance);
                     if (!bs)
                         break;
                     SampledSpectrum bnew =
@@ -3517,9 +3519,11 @@ void FunctionIntegrator::Render() {
             for (int x = 0; x < res.x; ++x) {
                 int nSamples = 256;
                 Float sum = 0;
-                for (int i = 0; i < nSamples; ++i)
-                    sum += func(Point2f((x + rng.Uniform<Float>()) / res.x,
-                                        (y + rng.Uniform<Float>()) / res.y));
+                for (int i = 0; i < nSamples; ++i) {
+                    Float px = (x + rng.Uniform<Float>()) / res.x;
+                    Float py = (y + rng.Uniform<Float>()) / res.y;
+                    sum += func(Point2f(px, py));
+                }
                 image.SetChannel({x, y}, 0, sum / nSamples);
             }
         image.Write(imageFilename);

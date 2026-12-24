@@ -516,15 +516,17 @@ class LayeredBxDF {
             // Sample random walk through layers to estimate BSDF value
             // Sample transmission direction through entrance interface
             Float uc = r();
+            Point2f uo = WalkPoint(r);
             pstd::optional<BSDFSample> wos = enterInterface.Sample_f(
-                wo, uc, Point2f(r(), r()), mode, BxDFReflTransFlags::Transmission);
+                wo, uc, uo, mode, BxDFReflTransFlags::Transmission);
             if (!wos || !wos->f || wos->pdf == 0 || wos->wi.z == 0)
                 continue;
 
             // Sample BSDF for virtual light from _wi_
             uc = r();
+            Point2f ui = WalkPoint(r);
             pstd::optional<BSDFSample> wis = exitInterface.Sample_f(
-                wi, uc, Point2f(r(), r()), !mode, BxDFReflTransFlags::Transmission);
+                wi, uc, ui, !mode, BxDFReflTransFlags::Transmission);
             if (!wis || !wis->f || wis->pdf == 0 || wis->wi.z == 0)
                 continue;
 
@@ -573,7 +575,7 @@ class LayeredBxDF {
                              Tr(zp - exitZ, wis->wi) * wis->f / wis->pdf;
 
                         // Sample phase function and update layered path state
-                        Point2f u{r(), r()};
+                        Point2f u = WalkPoint(r);
                         pstd::optional<PhaseFunctionSample> ps = phase.Sample_p(-w, u);
                         if (!ps || ps->pdf == 0 || ps->wi.z == 0)
                             continue;
@@ -603,8 +605,9 @@ class LayeredBxDF {
                 if (z == exitZ) {
                     // Account for reflection at _exitInterface_
                     Float uc = r();
+                    Point2f ue = WalkPoint(r);
                     pstd::optional<BSDFSample> bs = exitInterface.Sample_f(
-                        -w, uc, Point2f(r(), r()), mode, BxDFReflTransFlags::Reflection);
+                        -w, uc, ue, mode, BxDFReflTransFlags::Reflection);
                     if (!bs || !bs->f || bs->pdf == 0 || bs->wi.z == 0)
                         break;
                     beta *= bs->f * AbsCosTheta(bs->wi) / bs->pdf;
@@ -624,7 +627,7 @@ class LayeredBxDF {
                     }
                     // Sample new direction using BSDF at _nonExitInterface_
                     Float uc = r();
-                    Point2f u(r(), r());
+                    Point2f u = WalkPoint(r);
                     pstd::optional<BSDFSample> bs = nonExitInterface.Sample_f(
                         -w, uc, u, mode, BxDFReflTransFlags::Reflection);
                     if (!bs || !bs->f || bs->pdf == 0 || bs->wi.z == 0)
@@ -714,8 +717,8 @@ class LayeredBxDF {
                     return {};
                 if (0 < zp && zp < thickness) {
                     // Update path state for valid scattering event between interfaces
-                    pstd::optional<PhaseFunctionSample> ps =
-                        phase.Sample_p(-w, Point2f(r(), r()));
+                    Point2f up = WalkPoint(r);
+                    pstd::optional<PhaseFunctionSample> ps = phase.Sample_p(-w, up);
                     if (!ps || ps->pdf == 0 || ps->wi.z == 0)
                         return {};
                     f *= albedo * ps->p;
@@ -749,7 +752,7 @@ class LayeredBxDF {
 
             // Sample interface BSDF to determine new path direction
             Float uc = r();
-            Point2f u(r(), r());
+            Point2f u = WalkPoint(r);
             pstd::optional<BSDFSample> bs = interface.Sample_f(-w, uc, u, mode);
             if (!bs || !bs->f || bs->pdf == 0 || bs->wi.z == 0)
                 return {};
@@ -814,8 +817,12 @@ class LayeredBxDF {
                 // Sample _tInterface_ to get direction into the layers
                 auto trans = BxDFReflTransFlags::Transmission;
                 pstd::optional<BSDFSample> wos, wis;
-                wos = tInterface.Sample_f(wo, r(), {r(), r()}, mode, trans);
-                wis = tInterface.Sample_f(wi, r(), {r(), r()}, !mode, trans);
+                Float uco = r();
+                Point2f uo = WalkPoint(r);
+                wos = tInterface.Sample_f(wo, uco, uo, mode, trans);
+                Float uci = r();
+                Point2f ui = WalkPoint(r);
+                wis = tInterface.Sample_f(wi, uci, ui, !mode, trans);
 
                 // Update _pdfSum_ accounting for TRT scattering events
                 if (wos && wos->f && wos->pdf > 0 && wis && wis->f && wis->pdf > 0) {
@@ -823,8 +830,10 @@ class LayeredBxDF {
                         pdfSum += rInterface.PDF(-wos->wi, -wis->wi, mode);
                     else {
                         // Use multiple importance sampling to estimate PDF product
+                        Float ucr = r();
+                        Point2f ur = WalkPoint(r);
                         pstd::optional<BSDFSample> rs =
-                            rInterface.Sample_f(-wos->wi, r(), {r(), r()}, mode);
+                            rInterface.Sample_f(-wos->wi, ucr, ur, mode);
                         if (rs && rs->f && rs->pdf > 0) {
                             if (!IsNonSpecular(rInterface.Flags()))
                                 pdfSum += tInterface.PDF(-rs->wi, wi, mode);
@@ -855,14 +864,14 @@ class LayeredBxDF {
                 }
 
                 Float uc = r();
-                Point2f u(r(), r());
+                Point2f u = WalkPoint(r);
                 pstd::optional<BSDFSample> wos = toInterface.Sample_f(wo, uc, u, mode);
                 if (!wos || !wos->f || wos->pdf == 0 || wos->wi.z == 0 ||
                     wos->IsReflection())
                     continue;
 
                 uc = r();
-                u = Point2f(r(), r());
+                u = WalkPoint(r);
                 pstd::optional<BSDFSample> wis = tiInterface.Sample_f(wi, uc, u, !mode);
                 if (!wis || !wis->f || wis->pdf == 0 || wis->wi.z == 0 ||
                     wis->IsReflection())
@@ -884,6 +893,13 @@ class LayeredBxDF {
 
   private:
     // LayeredBxDF Private Methods
+    template <typename Draw>
+    PBRT_CPU_GPU static Point2f WalkPoint(Draw &r) {
+        Float x = r();
+        Float y = r();
+        return Point2f(x, y);
+    }
+
     PBRT_CPU_GPU
     static Float Tr(Float dz, Vector3f w) {
         if (std::abs(dz) <= std::numeric_limits<Float>::min())

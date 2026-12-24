@@ -2194,8 +2194,9 @@ int makeequiarea(std::vector<std::string> args) {
                 for (int dv = 0; dv < sqrtSamples; ++dv)
                     for (int du = 0; du < sqrtSamples; ++du) {
                         // Stratified samples
-                        Point2f s2((du + rng.Uniform<Float>()) / sqrtSamples,
-                                   (dv + rng.Uniform<Float>()) / sqrtSamples);
+                        Float sx = (du + rng.Uniform<Float>()) / sqrtSamples;
+                        Float sy = (dv + rng.Uniform<Float>()) / sqrtSamples;
+                        Point2f s2(sx, sy);
                         FilterSample fs = filter.Sample(s2);
                         // Map to a point in the equirect map for the current
                         // pixel.

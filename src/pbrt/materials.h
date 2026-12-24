@@ -392,10 +392,9 @@ class HairMaterial {
             sig_a = HairBxDF::SigmaAFromReflectance(c, bn, lambda);
         } else {
             CHECK(eumelanin || pheomelanin);
-            sig_a = HairBxDF::SigmaAFromConcentration(
-                        std::max(Float(0), eumelanin ? texEval(eumelanin, ctx) : 0),
-                        std::max(Float(0), pheomelanin ? texEval(pheomelanin, ctx) : 0))
-                        .Sample(lambda);
+            Float ce = std::max(Float(0), eumelanin ? texEval(eumelanin, ctx) : 0);
+            Float cp = std::max(Float(0), pheomelanin ? texEval(pheomelanin, ctx) : 0);
+            sig_a = HairBxDF::SigmaAFromConcentration(ce, cp).Sample(lambda);
         }
 
         // Offset along width

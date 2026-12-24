@@ -71,8 +71,9 @@ PBRT_CPU_GPU Float LanczosSincFilter::Integral() const {
     RNG rng;
     for (int y = 0; y < sqrtSamples; ++y) {
         for (int x = 0; x < sqrtSamples; ++x) {
-            Point2f u((x + rng.Uniform<Float>()) / sqrtSamples,
-                      (y + rng.Uniform<Float>()) / sqrtSamples);
+            Float ux = (x + rng.Uniform<Float>()) / sqrtSamples;
+            Float uy = (y + rng.Uniform<Float>()) / sqrtSamples;
+            Point2f u(ux, uy);
             Point2f p(Lerp(u.x, -radius.x, radius.x), Lerp(u.y, -radius.y, radius.y));
             sum += Evaluate(p);
         }

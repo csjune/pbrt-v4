@@ -173,9 +173,11 @@ static pstd::optional<std::vector<Point2f>> GenerateSamples(std::string samplerN
     } else if (samplerName == "lhs") {
         RNG rng(Options->seed, iter);
         // Sample points along the diagonal
-        for (int i = 0; i < nPoints; ++i)
-            points.push_back(Point2f((i + rng.Uniform<Float>()) / nPoints,
-                                     (i + rng.Uniform<Float>()) / nPoints));
+        for (int i = 0; i < nPoints; ++i) {
+            Float x = (i + rng.Uniform<Float>()) / nPoints;
+            Float y = (i + rng.Uniform<Float>()) / nPoints;
+            points.push_back(Point2f(x, y));
+        }
         // Suffle x
         for (int i = 0; i < nPoints; ++i) {
             int other = i + rng.Uniform<uint32_t>(nPoints - i);
