@@ -2192,7 +2192,7 @@ Float MISWeight(const Integrator &integrator, Camera camera, Vertex *lightVertic
         return 1;
     Float sumRi = 0;
     // Define helper function _remap0_ that deals with Dirac delta functions
-    auto remap0 = [](float f) -> Float { return f != 0 ? f : 1; };
+    auto remap0 = [](Float f) -> Float { return f != 0 ? f : 1; };
 
     // Temporarily update vertex properties for current strategy
     // Look up connection vertices and their predecessors

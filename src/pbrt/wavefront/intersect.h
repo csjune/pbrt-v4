@@ -46,7 +46,7 @@ inline PBRT_CPU_GPU void RecordShadowRayResult(const ShadowRayWorkItem w,
 }
 
 inline PBRT_CPU_GPU void EnqueueWorkAfterIntersection(
-    RayWorkItem r, Medium rayMedium, float tMax, SurfaceInteraction intr,
+    RayWorkItem r, Medium rayMedium, Float tMax, SurfaceInteraction intr,
     MediumSampleQueue *mediumSampleQueue, RayQueue *nextRayQueue,
     HitAreaLightQueue *hitAreaLightQueue, MaterialEvalQueue *basicEvalMaterialQueue,
     MaterialEvalQueue *universalEvalMaterialQueue) {

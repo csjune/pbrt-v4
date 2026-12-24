@@ -372,8 +372,12 @@ PBRT_CPU_GPU void MLTSampler::EnsureReady(int index) {
         // Apply _nSmall_ small step mutations to $\VEC{X}_i$
         Float effSigma = sigma * std::sqrt((Float)nSmall);
         Float delta = SampleNormal(rng.Uniform<Float>(), 0, effSigma);
+        Float prev = X_i.value;
         X_i.value += delta;
         X_i.value -= pstd::floor(X_i.value);
+        if (IsNaN(X_i.value) || IsInf(X_i.value))
+            X_i.value = prev;
+        X_i.value = Clamp(X_i.value, (Float)0, OneMinusEpsilon);
     }
     X_i.lastModificationIteration = currentIteration;
 

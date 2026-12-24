@@ -630,3 +630,18 @@ TEST(LoopSubdivide, OutwardUnitLimitNormalsAndBoundaryValences) {
         }
     }
 }
+
+TEST(Disk, NaNRayRejected) {
+    Transform id;
+    Disk disk(&id, &id, false, 0.f, 1.f, 0.f, 360.f);
+    Float qnan = std::numeric_limits<Float>::quiet_NaN();
+    Ray r1(Point3f(qnan, 0.f, 1.f), Vector3f(0.f, 0.f, -1.f));
+    EXPECT_FALSE(disk.Intersect(r1).has_value());
+    EXPECT_FALSE(disk.IntersectP(r1));
+    Ray r2(Point3f(0.f, 0.f, 1.f), Vector3f(0.f, 0.f, qnan));
+    EXPECT_FALSE(disk.Intersect(r2).has_value());
+    EXPECT_FALSE(disk.IntersectP(r2));
+    Ray r3(Point3f(0.f, 0.f, 1.f), Vector3f(0.f, 0.f, -1.f));
+    EXPECT_TRUE(disk.Intersect(r3).has_value());
+    EXPECT_TRUE(disk.IntersectP(r3));
+}

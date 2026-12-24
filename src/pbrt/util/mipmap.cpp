@@ -252,7 +252,7 @@ T MIPMap::Filter(Point2f st, Vector2f dst0, Vector2f dst1) const {
         } else {
             // Return trilinear-filtered value at selected MIP level
             DCHECK(options.filter == FilterFunction::Trilinear);
-            if (iLevel == 0)
+            if (!(level > 0))
                 return Bilerp<T>(0, st);
             else {
                 DCHECK_LE(level - iLevel, 1);

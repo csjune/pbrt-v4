@@ -194,3 +194,18 @@ TEST(ZSobolSampler, ValidIndices) {
         }
     }
 }
+
+TEST(MLTSampler, WrapClampsToOneMinusEpsilon) {
+    MLTSampler sampler(64, 0, Float(1e-10), Float(0), 2);
+    for (int iter = 0; iter < 512; ++iter) {
+        sampler.StartIteration();
+        sampler.StartStream(0);
+        for (int i = 0; i < 8; ++i) {
+            Float u = sampler.Get1D();
+            EXPECT_FALSE(IsNaN(u) || IsInf(u));
+            EXPECT_GE(u, Float(0));
+            EXPECT_LE(u, OneMinusEpsilon);
+        }
+        sampler.Accept();
+    }
+}

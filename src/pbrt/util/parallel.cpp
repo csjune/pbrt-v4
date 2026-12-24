@@ -19,7 +19,7 @@
 namespace pbrt {
 
 std::string AtomicFloat::ToString() const {
-    return StringPrintf("%f", float(*this));
+    return StringPrintf("%f", Float(*this));
 }
 
 std::string AtomicDouble::ToString() const {

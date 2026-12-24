@@ -127,8 +127,8 @@ class AtomicFloat {
   public:
     // AtomicFloat Public Methods
     PBRT_CPU_GPU
-    explicit AtomicFloat(float v = 0) {
-#ifdef PBRT_IS_GPU_CODE
+    explicit AtomicFloat(Float v = 0) {
+#if defined(PBRT_IS_GPU_CODE) && (!defined(PBRT_FLOAT_AS_DOUBLE) || __CUDA_ARCH__ >= 600)
         value = v;
 #else
         bits = FloatToBits(v);
@@ -136,16 +136,16 @@ class AtomicFloat {
     }
 
     PBRT_CPU_GPU
-    operator float() const {
-#ifdef PBRT_IS_GPU_CODE
+    operator Float() const {
+#if defined(PBRT_IS_GPU_CODE) && (!defined(PBRT_FLOAT_AS_DOUBLE) || __CUDA_ARCH__ >= 600)
         return value;
 #else
         return BitsToFloat(bits);
 #endif
     }
     PBRT_CPU_GPU
-    Float operator=(float v) {
-#ifdef PBRT_IS_GPU_CODE
+    Float operator=(Float v) {
+#if defined(PBRT_IS_GPU_CODE) && (!defined(PBRT_FLOAT_AS_DOUBLE) || __CUDA_ARCH__ >= 600)
         value = v;
         return value;
 #else
@@ -155,9 +155,16 @@ class AtomicFloat {
     }
 
     PBRT_CPU_GPU
-    void Add(float v) {
-#ifdef PBRT_IS_GPU_CODE
+    void Add(Float v) {
+#if defined(PBRT_IS_GPU_CODE) && (!defined(PBRT_FLOAT_AS_DOUBLE) || __CUDA_ARCH__ >= 600)
         atomicAdd(&value, v);
+#elif defined(PBRT_IS_GPU_CODE)
+        FloatBits old = bits, assumed;
+        do {
+            assumed = old;
+            old = atomicCAS((unsigned long long int *)&bits, assumed,
+                            __double_as_longlong(v + __longlong_as_double(assumed)));
+        } while (assumed != old);
 #else
         FloatBits oldBits = bits, newBits;
         do {
@@ -170,8 +177,10 @@ class AtomicFloat {
 
   private:
     // AtomicFloat Private Members
-#ifdef PBRT_IS_GPU_CODE
-    float value;
+#if defined(PBRT_IS_GPU_CODE) && (!defined(PBRT_FLOAT_AS_DOUBLE) || __CUDA_ARCH__ >= 600)
+    Float value;
+#elif defined(PBRT_IS_GPU_CODE)
+    FloatBits bits;
 #else
     std::atomic<FloatBits> bits;
 #endif

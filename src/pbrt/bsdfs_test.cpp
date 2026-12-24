@@ -847,3 +847,20 @@ TEST(LayeredBxDF, CoatedDiffuseMISConsistency) {
     estEval /= nSamples;
     EXPECT_NEAR(estEval, estSample, 0.02 * estSample);
 }
+
+TEST(DielectricBxDF, UnitEtaFlagsAndEtapPrecision) {
+    TrowbridgeReitzDistribution rough(0.2f, 0.2f);
+    DielectricBxDF unitEta(Float(1.0), rough);
+    EXPECT_EQ(unitEta.Flags(), BxDFFlags::SpecularTransmission);
+
+    Float eta = Float(1.5000001234567);
+    DielectricBxDF bxdf(eta, rough);
+    Vector3f wo = Normalize(Vector3f(0.2f, 0.3f, 0.9f));
+    Vector3f wi = Normalize(Vector3f(-0.1f, -0.2f, -0.95f));
+    SampledSpectrum f = bxdf.f(wo, wi, TransportMode::Radiance);
+    Float pdf = bxdf.PDF(wo, wi, TransportMode::Radiance);
+    for (int i = 0; i < NSpectrumSamples; ++i)
+        EXPECT_TRUE(std::isfinite(f[i]));
+    EXPECT_TRUE(std::isfinite(pdf));
+    EXPECT_GT(pdf, Float(0));
+}

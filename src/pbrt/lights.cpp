@@ -108,8 +108,11 @@ PBRT_CPU_GPU Float LightBounds::Importance(Point3f p, Normal3f n) const {
     // Return importance for light bounds at reference point
     // Compute clamped squared distance to reference point
     Point3f pc = (bounds.pMin + bounds.pMax) / 2;
-    Float d2 = DistanceSquared(p, pc);
-    d2 = std::max(d2, Length(bounds.Diagonal()) / 2);
+    Vector3f diff = p - pc;
+    Float rawD2 = LengthSquared(diff);
+    Float d2 = std::max(rawD2, Length(bounds.Diagonal()) / 2);
+    if (d2 == 0)
+        d2 = Float(1e-12);
 
     // Define cosine and sine clamped subtraction lambdas
     auto cosSubClamped = [](Float sinTheta_a, Float cosTheta_a, Float sinTheta_b,
@@ -127,7 +130,7 @@ PBRT_CPU_GPU Float LightBounds::Importance(Point3f p, Normal3f n) const {
     };
 
     // Compute sine and cosine of angle to vector _w_, $\theta_\roman{w}$
-    Vector3f wi = Normalize(p - pc);
+    Vector3f wi = (rawD2 > 0) ? (diff / std::sqrt(rawD2)) : Vector3f(0, 0, 0);
     Float cosTheta_w = Dot(Vector3f(w), wi);
     if (twoSided)
         cosTheta_w = std::abs(cosTheta_w);
@@ -146,7 +149,8 @@ PBRT_CPU_GPU Float LightBounds::Importance(Point3f p, Normal3f n) const {
         return 0;
 
     // Return final importance at reference point
-    Float importance = phi * cosThetap / d2;
+    Float importance =
+        std::min(phi * cosThetap / d2, std::numeric_limits<Float>::max());
     DCHECK_GE(importance, -1e-3);
     // Account for $\cos\theta_\roman{i}$ in importance at surfaces
     if (n != Normal3f(0, 0, 0)) {

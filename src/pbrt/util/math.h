@@ -451,8 +451,14 @@ PBRT_CPU_GPU inline float FastExp(float x) {
 #ifdef PBRT_IS_GPU_CODE
     return __expf(x);
 #else
+    if (IsNaN(x))
+        return x;
     // Compute $x'$ such that $\roman{e}^x = 2^{x'}$
     float xp = x * 1.442695041f;
+    if (xp < -127.f)
+        return 0;
+    if (xp >= 128.f)
+        return Infinity;
 
     // Find integer and fractional components of $x'$
     float fxp = pstd::floor(xp), f = xp - fxp;
@@ -621,14 +627,14 @@ PBRT_CPU_GPU inline bool Quadratic(float a, float b, float c, float *t0, float *
 
     // Find quadratic discriminant
     float discrim = DifferenceOfProducts(b, b, 4 * a, c);
-    if (discrim < 0)
+    if (!(discrim >= 0))
         return false;
     float rootDiscrim = std::sqrt(discrim);
 
     // Compute quadratic _t_ values
     float q = -0.5f * (b + pstd::copysign(rootDiscrim, b));
     *t0 = q / a;
-    *t1 = c / q;
+    *t1 = (q != 0) ? (c / q) : *t0;
     if (*t0 > *t1)
         pstd::swap(*t0, *t1);
 
@@ -637,21 +643,24 @@ PBRT_CPU_GPU inline bool Quadratic(float a, float b, float c, float *t0, float *
 
 PBRT_CPU_GPU
 inline bool Quadratic(double a, double b, double c, double *t0, double *t1) {
-    // Find quadratic discriminant
-    double discrim = DifferenceOfProducts(b, b, 4 * a, c);
-    if (discrim < 0)
-        return false;
-    double rootDiscrim = std::sqrt(discrim);
-
+    // Handle case of $a=0$ for quadratic solution
     if (a == 0) {
+        if (b == 0)
+            return false;
         *t0 = *t1 = -c / b;
         return true;
     }
 
+    // Find quadratic discriminant
+    double discrim = DifferenceOfProducts(b, b, 4 * a, c);
+    if (!(discrim >= 0))
+        return false;
+    double rootDiscrim = std::sqrt(discrim);
+
     // Compute quadratic _t_ values
     double q = -0.5 * (b + pstd::copysign(rootDiscrim, b));
     *t0 = q / a;
-    *t1 = c / q;
+    *t1 = (q != 0) ? (c / q) : *t0;
     if (*t0 > *t1)
         pstd::swap(*t0, *t1);
     return true;
@@ -758,6 +767,49 @@ PBRT_CPU_GPU
 inline Float ErfInv(Float a) {
 #ifdef PBRT_IS_GPU_CODE
     return erfinv(a);
+#elif defined(PBRT_FLOAT_AS_DOUBLE)
+    if (IsNaN(a) || a == 0)
+        return a;
+    double x = Clamp(a, -DoubleOneMinusEpsilon, DoubleOneMinusEpsilon);
+    double ax = std::abs(x);
+    double om = 1.0 - ax;
+    double w = -std::log(om * (1.0 + ax));
+    double y;
+    if (w < 5.0) {
+        w -= 2.5;
+        double p = 2.81022636e-08;
+        p = FMA(p, w, 3.43273939e-07);
+        p = FMA(p, w, -3.5233877e-06);
+        p = FMA(p, w, -4.39150654e-06);
+        p = FMA(p, w, 0.00021858087);
+        p = FMA(p, w, -0.00125372503);
+        p = FMA(p, w, -0.00417768164);
+        p = FMA(p, w, 0.246640727);
+        p = FMA(p, w, 1.50140941);
+        y = p * ax;
+    } else if (w < 16.0) {
+        w = std::sqrt(w) - 3.0;
+        double p = -0.000200214257;
+        p = FMA(p, w, 0.000100950558);
+        p = FMA(p, w, 0.00134934322);
+        p = FMA(p, w, -0.00367342844);
+        p = FMA(p, w, 0.00573950773);
+        p = FMA(p, w, -0.0076224613);
+        p = FMA(p, w, 0.00943887047);
+        p = FMA(p, w, 1.00167406);
+        p = FMA(p, w, 2.83297682);
+        y = p * ax;
+    } else {
+        double t = -std::log(om);
+        y = std::sqrt(FMA(-0.5, std::log(Pi * t), t));
+    }
+    constexpr double sqrtPiOver2 = 0.88622692545275801365;
+    for (int i = 0; i < 2; ++i) {
+        double err = (y >= 1.25) ? (std::erfc(y) - om) : (ax - std::erf(y));
+        double d = err * (sqrtPiOver2 * std::exp(y * y));
+        y += d / FMA(-y, d, 1.0);
+    }
+    return std::copysign(y, x);
 #else
     // https://stackoverflow.com/a/49743348
     float p;

@@ -869,3 +869,26 @@ TEST(ImageIO, RGBAAlphaLinear) {
         EXPECT_TRUE(RemoveFile(path.c_str()));
     }
 }
+
+TEST(MIPMap, TrilinearBetweenLevelsZeroAndOne) {
+    Image image(PixelFormat::Float, Point2i(4, 1), {"Y"});
+    for (int x = 0; x < 4; ++x)
+        image.SetChannel({x, 0}, 0, Float(x * x));
+    MIPMapFilterOptions opts;
+    opts.filter = FilterFunction::Trilinear;
+    MIPMap mip(image, RGBColorSpace::sRGB, WrapMode::Clamp, Allocator(), opts);
+    ASSERT_EQ(mip.Levels(), 3);
+    Point2f st(0.3f, 0.5f);
+    auto bilerp = [&](int lvl) {
+        return mip.GetLevel(lvl).BilerpChannel(st, 0, WrapMode::Clamp);
+    };
+    auto dAt = [](Float level) {
+        return Vector2f(std::pow(Float(2), level - Float(2)) / Float(2), Float(0));
+    };
+    EXPECT_NEAR(mip.Filter<Float>(st, dAt(1.5f), dAt(1.5f)),
+                Lerp(0.5f, bilerp(1), bilerp(2)), 1e-5f);
+    EXPECT_NEAR(mip.Filter<Float>(st, dAt(0.5f), dAt(0.5f)),
+                Lerp(0.5f, bilerp(0), bilerp(1)), 1e-5f);
+    EXPECT_EQ(mip.Filter<Float>(st, dAt(0.f), dAt(0.f)), bilerp(0));
+    EXPECT_EQ(mip.Filter<Float>(st, dAt(-0.5f), dAt(-0.5f)), bilerp(0));
+}

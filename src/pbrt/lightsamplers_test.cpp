@@ -351,3 +351,38 @@ TEST(PowerLightSampling, PdfMethod) {
         EXPECT_FLOAT_EQ(sampledLight->p, distrib.PMF(intr, sampledLight->light));
     }
 }
+
+TEST(BVHLightSampling, CoincidentAndOverflowFinite) {
+    Allocator alloc;
+    static ConstantSpectrum white(1.f);
+    std::vector<Light> lights;
+    // Scale by max / 1e4 so 4 * Pi * scale and BVH union phi stay finite while phi / d2 overflows.
+    Float huge = std::numeric_limits<Float>::max() / Float(1e4);
+    lights.push_back(alloc.new_object<PointLight>(Translate(Vector3f(0, 0, 0)),
+                                                  MediumInterface(), &white, huge));
+    lights.push_back(alloc.new_object<PointLight>(Translate(Vector3f(0, 0, 0)),
+                                                  MediumInterface(), &white, huge));
+    lights.push_back(alloc.new_object<PointLight>(Translate(Vector3f(0, 0, 1e-3f)),
+                                                  MediumInterface(), &white, huge));
+
+    // Direct LightBounds::Importance at coincident zero-extent point (exercises BoundSubtendedDirections).
+    LightBounds lb(Bounds3f(Point3f(0, 0, 0), Point3f(0, 0, 0)), Vector3f(0, 0, 1), huge,
+                   Float(-1), Float(0), false);
+    EXPECT_TRUE(std::isfinite(lb.Importance(Point3f(0, 0, 0), Normal3f(0, 0, 0))));
+    EXPECT_TRUE(std::isfinite(lb.Importance(Point3f(0, 0, 0), Normal3f(0, 0, 1))));
+
+    BVHLightSampler distrib(lights, alloc);
+    RNG rng(1337);
+    for (Normal3f n : {Normal3f(0, 0, 0), Normal3f(0, 0, 1)}) {
+        Interaction intr(Point3fi(Point3f(0, 0, 0)), n, Point2f(0, 0));
+        for (int i = 0; i < 64; ++i) {
+            pstd::optional<SampledLight> sl = distrib.Sample(intr, rng.Uniform<Float>());
+            ASSERT_TRUE((bool)sl);
+            EXPECT_TRUE(std::isfinite(sl->p));
+            EXPECT_GT(sl->p, Float(0));
+            Float pmf = distrib.PMF(intr, sl->light);
+            EXPECT_TRUE(std::isfinite(pmf));
+            EXPECT_FLOAT_EQ(sl->p, pmf);
+        }
+    }
+}

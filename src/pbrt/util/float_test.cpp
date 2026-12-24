@@ -120,6 +120,12 @@ TEST(FloatingPoint, AtomicFloat) {
     af.Add(2.);
     f += 2.;
     EXPECT_EQ(f, af);
+    AtomicFloat af2(Float(1.5));
+    EXPECT_EQ(Float(1.5), af2);
+    af2 = Float(-2.25);
+    EXPECT_EQ(Float(-2.25), af2);
+    af2.Add(Float(0.75));
+    EXPECT_EQ(Float(-1.5), af2);
 }
 
 TEST(Half, Basics) {

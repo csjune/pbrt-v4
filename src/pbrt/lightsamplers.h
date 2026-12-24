@@ -147,8 +147,11 @@ class CompactLightBounds {
         // Return importance for light bounds at reference point
         // Compute clamped squared distance to reference point
         Point3f pc = (bounds.pMin + bounds.pMax) / 2;
-        Float d2 = DistanceSquared(p, pc);
-        d2 = std::max(d2, Length(bounds.Diagonal()) / 2);
+        Vector3f diff = p - pc;
+        Float rawD2 = LengthSquared(diff);
+        Float d2 = std::max(rawD2, Length(bounds.Diagonal()) / 2);
+        if (d2 == 0)
+            d2 = Float(1e-12);
 
         // Define cosine and sine clamped subtraction lambdas
         auto cosSubClamped = [](Float sinTheta_a, Float cosTheta_a, Float sinTheta_b,
@@ -166,7 +169,7 @@ class CompactLightBounds {
         };
 
         // Compute sine and cosine of angle to vector _w_, $\theta_\roman{w}$
-        Vector3f wi = Normalize(p - pc);
+        Vector3f wi = (rawD2 > 0) ? (diff / std::sqrt(rawD2)) : Vector3f(0, 0, 0);
         Float cosTheta_w = Dot(Vector3f(w), wi);
         if (twoSided)
             cosTheta_w = std::abs(cosTheta_w);
@@ -185,7 +188,8 @@ class CompactLightBounds {
             return 0;
 
         // Return final importance at reference point
-        Float importance = phi * cosThetap / d2;
+        Float importance =
+            std::min(phi * cosThetap / d2, std::numeric_limits<Float>::max());
         DCHECK_GE(importance, -1e-3);
         // Account for $\cos\theta_\roman{i}$ in importance at surfaces
         if (n != Normal3f(0, 0, 0)) {
@@ -297,7 +301,8 @@ class BVHLightSampler {
                     Float ci[2] = {
                         children[0]->lightBounds.Importance(p, n, allLightBounds),
                         children[1]->lightBounds.Importance(p, n, allLightBounds)};
-                    if (ci[0] == 0 && ci[1] == 0)
+                    Float sum = ImportanceSum(ci[0], ci[1]);
+                    if (!(sum > 0))
                         return {};
 
                     // Randomly sample light BVH child node
@@ -348,8 +353,11 @@ class BVHLightSampler {
             const LightBVHNode *child1 = &nodes[node->childOrLightIndex];
             Float ci[2] = {child0->lightBounds.Importance(p, n, allLightBounds),
                            child1->lightBounds.Importance(p, n, allLightBounds)};
+            Float sum = ImportanceSum(ci[0], ci[1]);
+            if (!(sum > 0) || !(ci[bitTrail & 1] > 0))
+                return 0;
             DCHECK_GT(ci[bitTrail & 1], 0);
-            pmf *= ci[bitTrail & 1] / (ci[0] + ci[1]);
+            pmf *= ci[bitTrail & 1] / sum;
 
             // Use _bitTrail_ to find next node index and update its value
             nodeIndex = (bitTrail & 1) ? node->childOrLightIndex : (nodeIndex + 1);
@@ -376,6 +384,17 @@ class BVHLightSampler {
 
   private:
     // BVHLightSampler Private Methods
+    PBRT_CPU_GPU
+    static Float ImportanceSum(Float &c0, Float &c1) {
+        Float sum = c0 + c1;
+        if (IsInf(sum)) {
+            c0 *= Float(0.5);
+            c1 *= Float(0.5);
+            sum = c0 + c1;
+        }
+        return sum;
+    }
+
     std::pair<int, LightBounds> buildBVH(
         std::vector<std::pair<int, LightBounds>> &bvhLights, int start, int end,
         uint32_t bitTrail, int depth);

@@ -121,3 +121,18 @@ TEST(Quaternion, RoundTripBug) {
             EXPECT_LT(std::abs(rot.GetMatrix()[i][j] - qrott.GetMatrix()[i][j]), 1e-3f);
 }
 #endif
+
+TEST(Transform, ApplyInverseExactPointTranslationError) {
+    Transform t = Translate(Vector3f(Float(1e6), Float(-2e6), Float(3e6)));
+    Point3fi p(Point3f(Float(1), Float(2), Float(3)));
+    Point3fi inv = t.ApplyInverse(p);
+    EXPECT_GT(inv.x.Width(), Float(0));
+    EXPECT_GT(inv.y.Width(), Float(0));
+    EXPECT_GT(inv.z.Width(), Float(0));
+    Float expected = Float(1) - Float(1e6);
+    Float err = gamma(3) * (Float(1) + Float(1e6));
+    EXPECT_LE(inv.x.LowerBound(), expected - err);
+    EXPECT_GE(inv.x.UpperBound(), expected + err);
+    EXPECT_GE(inv.x.Width(), Float(2) * err);
+    EXPECT_LE(inv.x.Width(), Float(4) * err);
+}

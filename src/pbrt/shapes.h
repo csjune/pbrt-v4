@@ -454,19 +454,19 @@ class Disk {
             return {};
 
         Float tShapeHit = (height - Float(oi.z)) / Float(di.z);
-        if (tShapeHit <= 0 || tShapeHit >= tMax)
+        if (!(tShapeHit > 0 && tShapeHit < tMax))
             return {};
 
         // See if hit point is inside disk radii and $\phimax$
         Point3f pHit = Point3f(oi) + (Float)tShapeHit * Vector3f(di);
         Float dist2 = Sqr(pHit.x) + Sqr(pHit.y);
-        if (dist2 > Sqr(radius) || dist2 < Sqr(innerRadius))
+        if (!(dist2 <= Sqr(radius) && dist2 >= Sqr(innerRadius)))
             return {};
         // Test disk $\phi$ value against $\phimax$
         Float phi = std::atan2(pHit.y, pHit.x);
         if (phi < 0)
             phi += 2 * Pi;
-        if (phi > phiMax)
+        if (!(phi <= phiMax))
             return {};
 
         // Return _QuadricIntersection_ for disk intersection

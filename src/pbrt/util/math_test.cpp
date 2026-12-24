@@ -1046,3 +1046,62 @@ TEST(PermutationElement, UniformDelta) {
         }
     }
 }
+
+TEST(Math, ErfInvTailsAndClamp) {
+    EXPECT_EQ(ErfInv(Float(0)), Float(0));
+    EXPECT_GT(ErfInv(Float(1)), Float(0));
+    EXPECT_LT(ErfInv(Float(-1)), Float(0));
+    EXPECT_FALSE(IsNaN(ErfInv(Float(1))) || IsInf(ErfInv(Float(1))));
+    EXPECT_FALSE(IsNaN(ErfInv(Float(-1))) || IsInf(ErfInv(Float(-1))));
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    for (double x : {0.5, 0.99, 1.0 - 1e-12, DoubleOneMinusEpsilon}) {
+        double y = ErfInv(x);
+        EXPECT_TRUE(std::isfinite(y));
+        EXPECT_NEAR(std::erf(y), x, 1e-12);
+        EXPECT_NEAR(ErfInv(-x), -y, 1e-12);
+    }
+#endif
+}
+
+TEST(Math, FastExpEdgeCases) {
+    float qnan = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_TRUE(IsNaN(FastExp(qnan)));
+    EXPECT_EQ(FastExp(-std::numeric_limits<float>::infinity()), 0.f);
+    EXPECT_EQ(FastExp(-1.49e9f), 0.f);
+    EXPECT_TRUE(IsInf(FastExp(std::numeric_limits<float>::infinity())) &&
+                FastExp(std::numeric_limits<float>::infinity()) > 0.f);
+    EXPECT_TRUE(IsInf(FastExp(1.49e9f)) && FastExp(1.49e9f) > 0.f);
+    EXPECT_NEAR(FastExp(0.f), 1.f, 1e-5f);
+}
+
+TEST(Math, QuadraticDegenerateAndNaN) {
+    float qnanf = std::numeric_limits<float>::quiet_NaN();
+    double qnand = std::numeric_limits<double>::quiet_NaN();
+    float f0 = 0, f1 = 0;
+    double d0 = 0, d1 = 0;
+
+    EXPECT_FALSE(Quadratic(0.f, 0.f, 1.f, &f0, &f1));
+    EXPECT_FALSE(Quadratic(0.0, 0.0, 1.0, &d0, &d1));
+    EXPECT_TRUE(Quadratic(0.f, 2.f, -4.f, &f0, &f1));
+    EXPECT_EQ(f0, 2.f);
+    EXPECT_EQ(f1, 2.f);
+    EXPECT_TRUE(Quadratic(0.0, 2.0, -4.0, &d0, &d1));
+    EXPECT_EQ(d0, 2.0);
+    EXPECT_EQ(d1, 2.0);
+
+    EXPECT_TRUE(Quadratic(1.f, 0.f, 0.f, &f0, &f1));
+    EXPECT_EQ(f0, 0.f);
+    EXPECT_EQ(f1, 0.f);
+    EXPECT_FALSE(IsNaN(f0) || IsNaN(f1));
+    EXPECT_TRUE(Quadratic(1.0, 0.0, 0.0, &d0, &d1));
+    EXPECT_EQ(d0, 0.0);
+    EXPECT_EQ(d1, 0.0);
+    EXPECT_FALSE(IsNaN(d0) || IsNaN(d1));
+
+    EXPECT_FALSE(Quadratic(qnanf, 1.f, 1.f, &f0, &f1));
+    EXPECT_FALSE(Quadratic(1.f, qnanf, 1.f, &f0, &f1));
+    EXPECT_FALSE(Quadratic(1.f, 1.f, qnanf, &f0, &f1));
+    EXPECT_FALSE(Quadratic(qnand, 1.0, 1.0, &d0, &d1));
+    EXPECT_FALSE(Quadratic(1.0, qnand, 1.0, &d0, &d1));
+    EXPECT_FALSE(Quadratic(1.0, 1.0, qnand, &d0, &d1));
+}

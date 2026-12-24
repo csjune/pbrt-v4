@@ -1817,12 +1817,15 @@ PBRT_CPU_GPU inline DirectionCone BoundSubtendedDirections(const Bounds3f &b, Po
     Float radius;
     Point3f pCenter;
     b.BoundingSphere(&pCenter, &radius);
-    if (DistanceSquared(p, pCenter) < Sqr(radius))
+    Float d2 = DistanceSquared(p, pCenter);
+    if (d2 < Sqr(radius))
         return DirectionCone::EntireSphere();
+    if (d2 == 0)
+        return DirectionCone(Vector3f(0, 0, 1), 1);
 
     // Compute and return _DirectionCone_ for bounding sphere
     Vector3f w = Normalize(pCenter - p);
-    Float sin2ThetaMax = Sqr(radius) / DistanceSquared(pCenter, p);
+    Float sin2ThetaMax = Sqr(radius) / d2;
     Float cosThetaMax = SafeSqrt(1 - sin2ThetaMax);
     return DirectionCone(w, cosThetaMax);
 }
