@@ -142,11 +142,11 @@ void ImageTileIntegrator::Render() {
     }
 
     // Connect to display server if needed
+    Film film = camera.GetFilm();
     if (!Options->displayServer.empty()) {
-        Film film = camera.GetFilm();
         DisplayDynamic(film.GetFilename(), Point2i(pixelBounds.Diagonal()),
                        {"R", "G", "B"},
-                       [&](Bounds2i b, pstd::span<pstd::span<float>> displayValue) {
+                       [&, film](Bounds2i b, pstd::span<pstd::span<float>> displayValue) {
                            int index = 0;
                            for (Point2i p : b) {
                                RGB rgb = film.GetPixelRGB(pixelBounds.pMin + p,
@@ -2912,17 +2912,20 @@ void SPPMIntegrator::Render() {
     pstd::vector<DigitPermutation> *digitPermutations(
         ComputeRadicalInversePermutations(digitPermutationsSeed));
 
+    std::atomic<int> displayIter{1};
     for (int iter = 0; iter < nIterations; ++iter) {
+        displayIter.store(iter + 1, std::memory_order_relaxed);
         // Connect to display server for SPPM if requested
         if (iter == 0 && !Options->displayServer.empty()) {
             DisplayDynamic(
                 film.GetFilename(), Point2i(pixelBounds.Diagonal()), {"R", "G", "B"},
                 [&](Bounds2i b, pstd::span<pstd::span<float>> displayValue) {
                     int index = 0;
-                    uint64_t np = (uint64_t)(iter + 1) * (uint64_t)photonsPerIteration;
+                    int curIter = displayIter.load(std::memory_order_relaxed);
+                    uint64_t np = (uint64_t)curIter * (uint64_t)photonsPerIteration;
                     for (Point2i pPixel : b) {
                         const SPPMPixel &pixel = pixels[pPixel];
-                        RGB rgb = pixel.Ld / (iter + 1) +
+                        RGB rgb = pixel.Ld / curIter +
                                   pixel.tau / (np * Pi * Sqr(pixel.radius));
                         for (int c = 0; c < 3; ++c)
                             displayValue[c][index] = rgb[c];
