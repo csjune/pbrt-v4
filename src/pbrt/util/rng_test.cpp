@@ -122,6 +122,27 @@ TEST(RNG, Double) {
     }
 }
 
+TEST(RNG, OneMinusEpsilonBounds) {
+    // Seed 0x2b16c678cd61d75a (seq 0) produces first u32 = 0xFFFFFFFF and
+    // first u64 = 0xFFFFFFFF1B406A50.
+    RNG rf(0, 0x2b16c678cd61d75aULL);
+    float f = rf.Uniform<float>();
+    EXPECT_LT(f, 1.0f);
+    EXPECT_EQ(f, FloatOneMinusEpsilon);
+
+    RNG rd_tail(0, 0x2b16c678cd61d75aULL);
+    double d_tail = rd_tail.Uniform<double>();
+    EXPECT_GT(d_tail, double(FloatOneMinusEpsilon));
+    EXPECT_LT(d_tail, 1.0);
+
+    // Seed 0xadf2bdec1e6a2b31 (seq 0) produces first u64 = 0xFFFFFFFFFFFFFEC1,
+    // whose product with 2^-64 rounds to 1.0 and must clamp to DoubleOneMinusEpsilon.
+    RNG rd_max(0, 0xadf2bdec1e6a2b31ULL);
+    double d_max = rd_max.Uniform<double>();
+    EXPECT_LT(d_max, 1.0);
+    EXPECT_EQ(d_max, DoubleOneMinusEpsilon);
+}
+
 #if 0
 TEST(RNG, ImageVis) {
     constexpr int nseeds = 256, ndims = 512;
