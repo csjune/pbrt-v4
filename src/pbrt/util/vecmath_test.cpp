@@ -168,11 +168,10 @@ TEST(Vector, AngleBetween) {
     a = Normalize(a);
     b = Normalize(b);
     Vector3<long double> ad(1, 1, 1), bd(-1, -1.0001, -1);
-    ad = Normalize(ad);
-    bd = Normalize(bd);
-
+    // atan2 avoids the loss of precision in acos near antiparallel inputs.
     Float naive = SafeACos(Dot(a, b));
-    Float precise = std::acos(Clamp(Dot(ad, bd), -1, 1));
+    long double delta = bd.x - bd.y;
+    Float precise = std::atan2(std::sqrt(2.L) * delta, Dot(ad, bd));
     Float abet = AngleBetween(a, b);
     EXPECT_EQ(abet, precise) << StringPrintf("vs naive %f", naive);
 }
@@ -556,7 +555,7 @@ TEST(SphericalTriangleArea, RandomSampling) {
 
         Float area = SphericalTriangleArea(a, b, c);
         bool sampleSphere = area > Pi;
-        int sqrtN = 200;
+        int sqrtN = sizeof(Float) == sizeof(double) ? 512 : 200;
         int count = 0;
         for (Point2f u : Hammersley2D(sqrtN * sqrtN)) {
             Vector3f v;

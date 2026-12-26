@@ -54,7 +54,7 @@ TEST(File, Success) {
 
     std::vector<Float> floats = ReadFloatFile(fn);
     EXPECT_EQ(6, floats.size());
-    const Float expected[] = {1.f, -2.5f, 300.f, -.475f, 5.25f, 6.f};
+    const Float expected[] = {1.f, -2.5f, 300.f, Float(-.475), 5.25f, 6.f};
     for (int i = 0; i < PBRT_ARRAYSIZE(expected); ++i)
         EXPECT_EQ(expected[i], floats[i])
             << StringPrintf("%f %f", expected[i], floats[i]);

@@ -93,7 +93,7 @@ TEST(StringPrintf, Precision) {
     int length;
     float val = floatParser.StringToFloat(pi.data(), pi.size(), &length);
     EXPECT_NE(0, length);
-    EXPECT_EQ(val, Pi);
+    EXPECT_EQ(val, float(Pi));
 
     std::string e = StringPrintf("%f", std::exp(1.));
     double dval = floatParser.StringToDouble(e.data(), e.size(), &length);

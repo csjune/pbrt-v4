@@ -137,7 +137,8 @@ TEST(BVHLightSampling, PointVaryPower) {
         Point3f p{r(), r(), r()};
 
         std::vector<Float> sumWt(lights.size(), 0.f);
-        const int nSamples = 100000;
+        // Double precision draws different powers; resolve even the least likely bins.
+        const int nSamples = sizeof(Float) == sizeof(double) ? 400000 : 100000;
         for (Float u : Stratified1D(nSamples)) {
             Interaction intr(Point3fi(p), Normal3f(0, 0, 0), Point2f(0, 0));
             pstd::optional<SampledLight> sampledLight = distrib.Sample(intr, u);

@@ -748,7 +748,7 @@ TEST(FloatInterval, Add) {
         double precise[2] = {getPrecise(ef[0], rng), getPrecise(ef[1], rng)};
 
         Interval efResult = ef[0] + ef[1];
-        float preciseResult = precise[0] + precise[1];
+        double preciseResult = precise[0] + precise[1];
 
         EXPECT_GE(preciseResult, efResult.LowerBound());
         EXPECT_LE(preciseResult, efResult.UpperBound());
@@ -763,7 +763,7 @@ TEST(FloatInterval, Sub) {
         double precise[2] = {getPrecise(ef[0], rng), getPrecise(ef[1], rng)};
 
         Interval efResult = ef[0] - ef[1];
-        float preciseResult = precise[0] - precise[1];
+        double preciseResult = precise[0] - precise[1];
 
         EXPECT_GE(preciseResult, efResult.LowerBound());
         EXPECT_LE(preciseResult, efResult.UpperBound());
@@ -778,7 +778,7 @@ TEST(FloatInterval, Mul) {
         double precise[2] = {getPrecise(ef[0], rng), getPrecise(ef[1], rng)};
 
         Interval efResult = ef[0] * ef[1];
-        float preciseResult = precise[0] * precise[1];
+        double preciseResult = precise[0] * precise[1];
 
         EXPECT_GE(preciseResult, efResult.LowerBound());
         EXPECT_LE(preciseResult, efResult.UpperBound());
@@ -797,7 +797,7 @@ TEST(FloatInterval, Div) {
             continue;
 
         Interval efResult = ef[0] / ef[1];
-        float preciseResult = precise[0] / precise[1];
+        double preciseResult = precise[0] / precise[1];
 
         EXPECT_GE(preciseResult, efResult.LowerBound());
         EXPECT_LE(preciseResult, efResult.UpperBound());
@@ -824,7 +824,7 @@ TEST(FloatInterval, FMA) {
             double pa = getPrecise(a, rng);
             double pb = getPrecise(b, rng);
             double pc = getPrecise(c, rng);
-            float preciseResult = FMA(pa, pb, pc);
+            double preciseResult = FMA(pa, pb, pc);
             EXPECT_GE(preciseResult, v.LowerBound()) << v;
             EXPECT_LE(preciseResult, v.UpperBound()) << v;
 

@@ -250,7 +250,7 @@ TEST(Image, CopyRectOut) {
             for (auto pIter = begin(extent); pIter != end(extent); ++pIter) {
                 for (int c = 0; c < nc; ++c) {
                     ASSERT_FALSE(bufIter == buf.end());
-                    EXPECT_EQ(*bufIter, image.GetChannel(*pIter, c));
+                    EXPECT_EQ(*bufIter, float(image.GetChannel(*pIter, c)));
                     ++bufIter;
                 }
             }
@@ -443,6 +443,12 @@ TEST(Image, ExrMetadata) {
     EXPECT_EQ(1234, *inMetadata.renderTimeSeconds);
 
     EXPECT_TRUE((bool)inMetadata.cameraFromWorld);
+    // OpenEXR stores both transforms as M44f even in a double build.
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            w2c[i][j] = float(w2c[i][j]);
+            w2n[i][j] = float(w2n[i][j]);
+        }
     EXPECT_EQ(*inMetadata.cameraFromWorld, w2c);
 
     EXPECT_TRUE((bool)inMetadata.NDCFromWorld);
@@ -599,7 +605,7 @@ TEST(Image, QoiRgbaIO) {
             ImageChannelValues v = image.GetChannels({x, y}, desc);
             for (int c = 0; c < 4; ++c) {
                 uint8_t raw = rgbPixels[c + 4 * (y * res[0] + x)];
-                Float expected = (c == 0) ? (raw / 255.f) : SRGB8ToLinear(raw);
+                Float expected = (c == 0) ? (raw / Float(255)) : SRGB8ToLinear(raw);
                 EXPECT_EQ(expected, v[c])
                     << " x " << x << ", y " << y << ", c " << c << ", orig " << int(raw);
             }
