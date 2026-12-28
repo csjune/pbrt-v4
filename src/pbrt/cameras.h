@@ -143,6 +143,8 @@ class CameraBase {
     PBRT_CPU_GPU
     Film GetFilm() const { return film; }
     PBRT_CPU_GPU
+    bool HasMedium() const { return bool(medium); }
+    PBRT_CPU_GPU
     const CameraTransform &GetCameraTransform() const { return cameraTransform; }
 
     PBRT_CPU_GPU
@@ -593,6 +595,11 @@ PBRT_CPU_GPU inline pstd::optional<CameraRay> Camera::GenerateRay(CameraSample s
 PBRT_CPU_GPU inline Film Camera::GetFilm() const {
     auto getfilm = [&](auto ptr) { return ptr->GetFilm(); };
     return Dispatch(getfilm);
+}
+
+PBRT_CPU_GPU inline bool Camera::HasMedium() const {
+    auto hasMedium = [&](auto ptr) { return ptr->HasMedium(); };
+    return Dispatch(hasMedium);
 }
 
 PBRT_CPU_GPU inline Float Camera::SampleTime(Float u) const {
