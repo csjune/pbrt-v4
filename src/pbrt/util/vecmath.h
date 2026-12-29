@@ -1549,9 +1549,18 @@ PBRT_CPU_GPU inline bool Bounds3<T>::IntersectP(Point3f o, Vector3f d, Float tMa
     Float t0 = 0, t1 = tMax;
     for (int i = 0; i < 3; ++i) {
         // Update interval for _i_th bounding box slab
+        if (d[i] == 0) {
+            // A parallel ray on either face stays in this closed slab.
+            if (o[i] < pMin[i] || o[i] > pMax[i])
+                return false;
+            continue;
+        }
         Float invRayDir = 1 / d[i];
-        Float tNear = (pMin[i] - o[i]) * invRayDir;
-        Float tFar = (pMax[i] - o[i]) * invRayDir;
+        // A nonzero subnormal direction can overflow the reciprocal.
+        Float tNear = IsInf(invRayDir) ? (pMin[i] - o[i]) / d[i]
+                                      : (pMin[i] - o[i]) * invRayDir;
+        Float tFar = IsInf(invRayDir) ? (pMax[i] - o[i]) / d[i]
+                                     : (pMax[i] - o[i]) * invRayDir;
         // Update parametric interval from slab intersection $t$ values
         if (tNear > tFar)
             pstd::swap(tNear, tFar);
@@ -1574,6 +1583,12 @@ template <typename T>
 PBRT_CPU_GPU inline bool Bounds3<T>::IntersectP(Point3f o, Vector3f d, Float raytMax,
                                                 Vector3f invDir,
                                                 const int dirIsNeg[3]) const {
+    // Avoid 0 * infinity when the origin is exactly on a parallel face.
+    // Keep the fast path's open ray interval, excluding a hit at raytMax.
+    if (IsInf(invDir.x) || IsInf(invDir.y) || IsInf(invDir.z)) {
+        Float t0, t1;
+        return IntersectP(o, d, raytMax, &t0, &t1) && t0 < raytMax && t1 > 0;
+    }
     const Bounds3f &bounds = *this;
     // Check for ray intersection against $x$ and $y$ slabs
     Float tMin = (bounds[dirIsNeg[0]].x - o.x) * invDir.x;

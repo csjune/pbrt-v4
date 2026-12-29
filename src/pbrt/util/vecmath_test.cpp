@@ -251,6 +251,35 @@ TEST(Bounds2, IteratorDegenerate) {
     }
 }
 
+TEST(Bounds3, ParallelFaces) {
+    Bounds3f box(Point3f(0, 0, 0), Point3f(1, 1, 1));
+    for (int axis = 0; axis < 3; ++axis) {
+        int travel = (axis + 1) % 3;
+        for (Float zero : {Float(0), -Float(0)}) {
+            Vector3f d(zero, zero, zero);
+            d[travel] = 1;
+            Vector3f inv(1 / d.x, 1 / d.y, 1 / d.z);
+            int neg[3] = {inv.x < 0, inv.y < 0, inv.z < 0};
+            for (Float q : {Float(-1), Float(0), Float(1), Float(2)}) {
+                Point3f o(.5f, .5f, .5f);
+                o[axis] = q;
+                o[travel] = -1;
+                bool hit = q >= 0 && q <= 1;
+                Float t0, t1;
+                EXPECT_EQ(hit, box.IntersectP(o, d, 4, &t0, &t1));
+                EXPECT_EQ(hit, box.IntersectP(o, d, 4, inv, neg));
+                EXPECT_FALSE(box.IntersectP(o, d, 1, inv, neg));
+                if (hit) {
+                    EXPECT_EQ(t0, 1);
+                    EXPECT_GE(t1, 2);
+                }
+                o[travel] = 2;
+                EXPECT_FALSE(box.IntersectP(o, d, 4, inv, neg));
+            }
+        }
+    }
+}
+
 TEST(Bounds3, PointDistance) {
     {
         Bounds3f b(Point3f(0, 0, 0), Point3f(1, 1, 1));
