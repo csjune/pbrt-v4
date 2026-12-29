@@ -424,14 +424,11 @@ BasicSceneBuilder *BasicSceneBuilder::CopyForImport() {
         importBuilder->activeInstanceDefinition = new ActiveInstanceDefinition(
             activeInstanceDefinition->entity.name, activeInstanceDefinition->entity.loc);
 
-        // In case of nested imports, go up to the true root parent since
-        // that's where we need to merge our shapes and that's where the
-        // refcount is.
-        ActiveInstanceDefinition *parent = activeInstanceDefinition;
-        while (parent->parent)
-            parent = parent->parent;
-        importBuilder->activeInstanceDefinition->parent = parent;
-        ++parent->activeImports;
+        // The importing parser joins its own children before returning.
+        // Merge into that level so a worker never appends to a root
+        // definition while the root parser is still adding shapes.
+        importBuilder->activeInstanceDefinition->parent = activeInstanceDefinition;
+        ++activeInstanceDefinition->activeImports;
     }
     return importBuilder;
 }
@@ -464,16 +461,19 @@ void BasicSceneBuilder::MergeImported(BasicSceneBuilder *imported) {
         ActiveInstanceDefinition *parent = current->parent;
         CHECK(parent != nullptr);
 
-        std::lock_guard<std::mutex> lock(parent->mutex);
-        mergeVector(parent->entity.shapes, current->entity.shapes);
-        mergeVector(parent->entity.animatedShapes, current->entity.animatedShapes);
-
+        {
+            std::lock_guard<std::mutex> lock(parent->mutex);
+            mergeVector(parent->entity.shapes, current->entity.shapes);
+            mergeVector(parent->entity.animatedShapes, current->entity.animatedShapes);
+        }
+        imported->activeInstanceDefinition = nullptr;
         delete current;
 
-        if (--parent->activeImports == 0)
+        // Drop the last reference only after the guard has released the mutex.
+        if (--parent->activeImports == 0) {
             scene->AddInstanceDefinition(std::move(parent->entity));
-
-        parent->mutex.unlock();
+            delete parent;
+        }
     }
 
     auto mergeSet = [this](auto &base, auto &imported, const char *name) {
