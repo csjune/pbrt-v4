@@ -624,6 +624,51 @@ class NanoVDBBuffer {
     uint8_t *ptr = nullptr;
 };
 
+namespace detail {
+
+// Keep the majorant's double corner coordinates even when using the float
+// map. For double builds the translation and inverse matrix are double too.
+template <typename T>
+PBRT_CPU_GPU inline nanovdb::Vec3<T> NanoVDBWorldToIndex(
+    const nanovdb::FloatGrid *grid, T x, T y, T z) {
+    nanovdb::Vec3<T> p(x, y, z);
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    return grid->worldToIndex(p);
+#else
+    return grid->worldToIndexF(p);
+#endif
+}
+
+// The NanoVDB sampler uses the value type of its accessor for all lerps,
+// even if the coordinates are doubles. Promote on read, keeping float storage.
+template <typename Source>
+struct NanoVDBValues {
+    using ValueType = Float;
+    using CoordType = nanovdb::Coord;
+    const Source &src;
+
+    PBRT_CPU_GPU Float getValue(const CoordType &ijk) const { return src.getValue(ijk); }
+};
+
+PBRT_CPU_GPU inline bool ValidNanoVDBStencil(nanovdb::Vec3<Float> p) {
+    // Floor and the positive neighbor must both fit in a Coord.
+    for (int i = 0; i < 3; ++i)
+        if (!(p[i] >= Float(std::numeric_limits<int32_t>::min()) &&
+              p[i] < Float(std::numeric_limits<int32_t>::max())))
+            return false;
+    return true;
+}
+
+template <typename Source>
+PBRT_CPU_GPU inline Float SampleNanoVDB(const Source &src, nanovdb::Vec3<Float> p) {
+    if (!ValidNanoVDBStencil(p))
+        return src.root().background();
+    NanoVDBValues<Source> values{src};
+    return nanovdb::SampleFromVoxels<decltype(values), 1, false>(values)(p);
+}
+
+}  // namespace detail
+
 class NanoVDBMedium {
   public:
     using MajorantIterator = DDAMajorantIterator;
@@ -651,10 +696,8 @@ class NanoVDBMedium {
         // Scale scattering coefficients by medium density at _p_
         p = renderFromMedium.ApplyInverse(p);
 
-        nanovdb::Vec3<float> pIndex =
-            densityFloatGrid->worldToIndexF(nanovdb::Vec3<float>(p.x, p.y, p.z));
-        using Sampler = nanovdb::SampleFromVoxels<nanovdb::FloatGrid::TreeType, 1, false>;
-        Float d = Sampler(densityFloatGrid->tree())(pIndex);
+        auto pIndex = detail::NanoVDBWorldToIndex(densityFloatGrid, p.x, p.y, p.z);
+        Float d = detail::SampleNanoVDB(densityFloatGrid->tree(), pIndex);
 
         return MediumProperties{sigma_a * d, sigma_s * d, &phase, Le(p, lambda)};
     }
@@ -683,10 +726,8 @@ class NanoVDBMedium {
     SampledSpectrum Le(Point3f p, const SampledWavelengths &lambda) const {
         if (!temperatureFloatGrid)
             return SampledSpectrum(0.f);
-        nanovdb::Vec3<float> pIndex =
-            temperatureFloatGrid->worldToIndexF(nanovdb::Vec3<float>(p.x, p.y, p.z));
-        using Sampler = nanovdb::SampleFromVoxels<nanovdb::FloatGrid::TreeType, 1, false>;
-        Float temp = Sampler(temperatureFloatGrid->tree())(pIndex);
+        auto pIndex = detail::NanoVDBWorldToIndex(temperatureFloatGrid, p.x, p.y, p.z);
+        Float temp = detail::SampleNanoVDB(temperatureFloatGrid->tree(), pIndex);
         temp = (temp - temperatureOffset) * temperatureScale;
         if (temp <= 100.f)
             return SampledSpectrum(0.f);

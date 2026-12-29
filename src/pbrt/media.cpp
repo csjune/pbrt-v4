@@ -608,8 +608,9 @@ NanoVDBMedium::NanoVDBMedium(const Transform &renderFromMedium, Spectrum sigma_a
                           -std::numeric_limits<double>::infinity(),
                           -std::numeric_limits<double>::infinity()};
         for (int corner = 0; corner < 8; ++corner) {
-            nanovdb::Vec3R idx = densityFloatGrid->worldToIndexF(nanovdb::Vec3R(
-                wx[corner & 1], wy[(corner >> 1) & 1], wz[(corner >> 2) & 1]));
+            auto idx = detail::NanoVDBWorldToIndex(
+                densityFloatGrid, wx[corner & 1], wy[(corner >> 1) & 1],
+                wz[(corner >> 2) & 1]);
             for (int k = 0; k < 3; ++k) {
                 iMin[k] = std::min(iMin[k], idx[k]);
                 iMax[k] = std::max(iMax[k], idx[k]);
@@ -640,12 +641,12 @@ NanoVDBMedium::NanoVDBMedium(const Transform &renderFromMedium, Spectrum sigma_a
         // due to excess null scattering in such voxels.
         float maxValue = 0;
         auto accessor = densityFloatGrid->getAccessor();
-        // Apparently nanovdb integer bounding boxes are inclusive on
-        // the upper end...
-        for (int nz = nz0; nz <= nz1; ++nz)
-            for (int ny = ny0; ny <= ny1; ++ny)
-                for (int nx = nx0; nx <= nx1; ++nx)
-                    maxValue = std::max(maxValue, accessor.getValue({nx, ny, nz}));
+        // The inclusive upper bound can be INT_MAX.
+        for (int64_t nz = nz0; nz <= nz1; ++nz)
+            for (int64_t ny = ny0; ny <= ny1; ++ny)
+                for (int64_t nx = nx0; nx <= nx1; ++nx)
+                    maxValue = std::max(
+                        maxValue, accessor.getValue({int(nx), int(ny), int(nz)}));
 
         // Only write into maxGrid once when we're done to minimize
         // cache thrashing..
