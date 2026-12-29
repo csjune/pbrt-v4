@@ -988,17 +988,10 @@ pstd::optional<ShapeIntersection> KdTreeAggregate::Intersect(const Ray &ray,
     pstd::optional<ShapeIntersection> si;
     const KdTreeNode *node = &nodes[0];
     while (node) {
-        // Bail out if we found a hit closer than the current node
-        if (rayTMax < tMin)
-            break;
-
         ++nodesVisited;
         if (!node->IsLeaf()) {
             // Visit kd-tree interior node
-            // Compute parametric distance along ray to split plane
             int axis = node->SplitAxis();
-            Float tSplit = (node->SplitPos() - ray.o[axis]) * invDir[axis];
-
             // Get node child pointers for ray
             const KdTreeNode *firstChild, *secondChild;
             int belowFirst = (ray.o[axis] < node->SplitPos()) ||
@@ -1010,6 +1003,20 @@ pstd::optional<ShapeIntersection> KdTreeAggregate::Intersect(const Ray &ray,
                 firstChild = &nodes[node->AboveChild()];
                 secondChild = node + 1;
             }
+
+            // A parallel ray on the split may hit either child. Keep the
+            // full interval for both instead of computing zero times infinity.
+            if (ray.d[axis] == 0) {
+                if (ray.o[axis] == node->SplitPos())
+                    toVisit[toVisitIndex++] = {secondChild, tMin, tMax};
+                node = firstChild;
+                continue;
+            }
+
+            // A nonzero direction can overflow its reciprocal.
+            Float offset = node->SplitPos() - ray.o[axis];
+            Float tSplit = IsInf(invDir[axis]) ? offset / ray.d[axis]
+                                               : offset * invDir[axis];
 
             // Advance to next child node, possibly enqueue other child
             if (tSplit > tMax || tSplit <= 0)
@@ -1052,7 +1059,10 @@ pstd::optional<ShapeIntersection> KdTreeAggregate::Intersect(const Ray &ray,
                 }
             }
 
-            // Grab next node to visit from todo list
+            // Coplanar siblings share a ray interval. A nearer pending
+            // node may follow one that starts beyond the closest hit.
+            while (toVisitIndex > 0 && rayTMax < toVisit[toVisitIndex - 1].tMin)
+                --toVisitIndex;
             if (toVisitIndex > 0) {
                 --toVisitIndex;
                 node = toVisit[toVisitIndex].node;
@@ -1113,10 +1123,7 @@ bool KdTreeAggregate::IntersectP(const Ray &ray, Float raytMax) const {
         } else {
             // Process kd-tree interior node
 
-            // Compute parametric distance along ray to split plane
             int axis = node->SplitAxis();
-            Float tSplit = (node->SplitPos() - ray.o[axis]) * invDir[axis];
-
             // Get node children pointers for ray
             const KdTreeNode *firstChild, *secondChild;
             int belowFirst = (ray.o[axis] < node->SplitPos()) ||
@@ -1128,6 +1135,20 @@ bool KdTreeAggregate::IntersectP(const Ray &ray, Float raytMax) const {
                 firstChild = &nodes[node->AboveChild()];
                 secondChild = node + 1;
             }
+
+            // A parallel ray on the split may hit either child. Keep the
+            // full interval for both instead of computing zero times infinity.
+            if (ray.d[axis] == 0) {
+                if (ray.o[axis] == node->SplitPos())
+                    toVisit[toVisitIndex++] = {secondChild, tMin, tMax};
+                node = firstChild;
+                continue;
+            }
+
+            // A nonzero direction can overflow its reciprocal.
+            Float offset = node->SplitPos() - ray.o[axis];
+            Float tSplit = IsInf(invDir[axis]) ? offset / ray.d[axis]
+                                               : offset * invDir[axis];
 
             // Advance to next child node, possibly enqueue other child
             if (tSplit > tMax || tSplit <= 0)

@@ -251,6 +251,23 @@ TEST(Bounds2, IteratorDegenerate) {
     }
 }
 
+TEST(Bounds3, OverflowingReciprocal) {
+    Float delta = std::numeric_limits<Float>::min() / 16;
+    ASSERT_TRUE(IsInf(1 / delta));
+    for (Float s : {Float(-1), Float(1)}) {
+        Bounds3f box({0, 2, -1}, {s, 3, 1});
+        Vector3f d(s * delta, 1, 0), inv(1 / d.x, 1, Infinity);
+        Point3f o(-d.x, 0, 0);
+        int neg[3] = {s < 0, 0, 0};
+        Float t0, t1;
+        ASSERT_TRUE(box.IntersectP(o, d, 4, &t0, &t1));
+        EXPECT_EQ(t0, 2);
+        EXPECT_GE(t1, 3);
+        EXPECT_TRUE(box.IntersectP(o, d, 4, inv, neg));
+        EXPECT_FALSE(box.IntersectP(o, d, 2, inv, neg));
+    }
+}
+
 TEST(Bounds3, ParallelFaces) {
     Bounds3f box(Point3f(0, 0, 0), Point3f(1, 1, 1));
     for (int axis = 0; axis < 3; ++axis) {

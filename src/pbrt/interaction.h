@@ -22,6 +22,22 @@
 
 namespace pbrt {
 
+// Extreme instance scales can leave a finite direction whose squared length
+// is subnormal, zero or infinite. Preserve the usual rounding for normal
+// lengths, and leave an absent direction or medium normal at zero.
+template <typename V>
+PBRT_CPU_GPU inline V NormalizeInteractionDirection(V v) {
+    Float len2 = v.x * v.x + v.y * v.y + v.z * v.z;
+    if (len2 < std::numeric_limits<Float>::min() || IsInf(len2)) {
+        Float scale = MaxComponentValue(Abs(v));
+        if (scale == 0)
+            return v;
+        v = v / scale;
+        len2 = v.x * v.x + v.y * v.y + v.z * v.z;
+    }
+    return v / std::sqrt(len2);
+}
+
 // Interaction Definition
 class Interaction {
   public:
@@ -30,7 +46,7 @@ class Interaction {
 
     PBRT_CPU_GPU
     Interaction(Point3fi pi, Normal3f n, Point2f uv, Vector3f wo, Float time)
-        : pi(pi), n(n), uv(uv), wo(Normalize(wo)), time(time) {}
+        : pi(pi), n(n), uv(uv), wo(NormalizeInteractionDirection(wo)), time(time) {}
 
     PBRT_CPU_GPU
     Point3f p() const { return Point3f(pi); }
@@ -163,7 +179,7 @@ class SurfaceInteraction : public Interaction {
     PBRT_CPU_GPU
     SurfaceInteraction(Point3fi pi, Point2f uv, Vector3f wo, Vector3f dpdu, Vector3f dpdv,
                        Normal3f dndu, Normal3f dndv, Float time, bool flipNormal)
-        : Interaction(pi, Normal3f(Normalize(Cross(dpdu, dpdv))), uv, wo, time),
+        : Interaction(pi, Normal3f(NormalizeInteractionDirection(Cross(dpdu, dpdv))), uv, wo, time),
           dpdu(dpdu),
           dpdv(dpdv),
           dndu(dndu),

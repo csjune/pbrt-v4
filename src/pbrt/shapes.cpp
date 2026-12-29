@@ -556,6 +556,16 @@ bool Curve::IntersectRay(const Ray &r, Float tMax,
 #endif
     // Transform _Ray_ to curve's object space
     Ray ray = (*common->objectFromRender)(r);
+    // A large instance scale can make the squared direction vanish or
+    // overflow. Keep the same segment in object space and restore t below.
+    Float scale = 1, len2 = LengthSquared(ray.d);
+    if (len2 < std::numeric_limits<Float>::min() || IsInf(len2)) {
+        scale = MaxComponentValue(Abs(ray.d));
+        if (scale == 0)
+            return false;
+        ray.d = ray.d / scale;
+        tMax *= scale;
+    }
 
     // Get object-space control points for curve segment, _cpObj_
     pstd::array<Point3f, 4> cpObj =
@@ -567,7 +577,15 @@ bool Curve::IntersectRay(const Ray &r, Float tMax,
         Vector3f dy;
         CoordinateSystem(ray.d, &dx, &dy);
     }
-    Transform rayFromObject = LookAt(ray.o, ray.o + ray.d, dx);
+    // A unit step can disappear when added to a distant origin. Only
+    // directions use the inverse frame, so center the control points too.
+    Point3f origin = ray.o;
+    if (scale != 1 || origin + ray.d == origin) {
+        for (int i = 0; i < 4; ++i)
+            cpObj[i] = Point3f(cpObj[i] - origin);
+        origin = Point3f(0, 0, 0);
+    }
+    Transform rayFromObject = LookAt(origin, origin + ray.d, dx);
     pstd::array<Point3f, 4> cp = {rayFromObject(cpObj[0]), rayFromObject(cpObj[1]),
                                   rayFromObject(cpObj[2]), rayFromObject(cpObj[3])};
 
@@ -597,8 +615,11 @@ bool Curve::IntersectRay(const Ray &r, Float tMax,
 
     // Recursively test for ray--curve intersection
     pstd::span<const Point3f> cpSpan(cp);
-    return RecursiveIntersect(ray, tMax, cpSpan, Inverse(rayFromObject), uMin, uMax,
-                              maxDepth, si);
+    bool hit = RecursiveIntersect(ray, tMax, cpSpan, Inverse(rayFromObject), uMin,
+                                  uMax, maxDepth, si);
+    if (hit && si && scale != 1)
+        (*si)->tHit /= scale;
+    return hit;
 }
 
 bool Curve::RecursiveIntersect(const Ray &ray, Float tMax, pstd::span<const Point3f> cp,

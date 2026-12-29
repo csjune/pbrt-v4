@@ -236,3 +236,27 @@ TEST(NanoVDBMedium, MajorantGridRotatedAndNegativeScale) {
     const double rotVec[3] = {1.0, -2.0, 5.0};
     CheckNanoVDBMajorant("rotated-neg-z", rotMat, rotInv, rotVec);
 }
+
+TEST(Majorant, ExtremeDirectionLengths) {
+    const Float step = sizeof(Float) == 4 ? Float(0x1p-80) : Float(0x1p-560);
+    ConstantSpectrum zero(0), one(1);
+    auto lambda = SampledWavelengths::SampleUniform(.5f);
+    // Fix the optical depth at one while the squared length underflows or
+    // overflows. The ray length, extinction and collision point stay finite.
+    for (Float distance : {step, 1 / step}) {
+        HomogeneousMedium medium(&one, &zero, 1 / distance, &zero, 0, 0, Allocator());
+        Ray ray(Point3f(0, 0, 0), Vector3f(0, distance, 0), 0, &medium);
+        RNG rng(1);
+        int samples = 0;
+        auto visit = [&](Point3f p, MediumProperties, SampledSpectrum, SampledSpectrum) {
+            ++samples;
+            EXPECT_EQ(SampleExponential(.5f, Float(1)), p.y / distance);
+            return false;
+        };
+        SampledSpectrum tr = SampleT_maj(ray, 1, .875f, rng, lambda, visit);
+        EXPECT_EQ(0, samples);
+        EXPECT_EQ(FastExp(Float(-1)), tr[0]);
+        SampleT_maj(ray, 1, .5f, rng, lambda, visit);
+        EXPECT_EQ(1, samples);
+    }
+}

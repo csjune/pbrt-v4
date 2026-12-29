@@ -495,6 +495,42 @@ TEST(BilinearPatch, Offset) {
     }
 }
 
+TEST(Curve, ExtremeRayDirections) {
+    Transform identity;
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    const Float step = 0x1p-560;
+#else
+    const Float step = 0x1p-80f;
+#endif
+    for (Float d : {step, Float(1), 1 / step}) {
+        Point3f cp[4] = {Point3f(-3, 2 * d, 0), Point3f(-1, 2 * d, 0),
+                         Point3f(1, 2 * d, 0), Point3f(3, 2 * d, 0)};
+        Ray ray(Point3f(0, 0, 0), Vector3f(0, d, 0));
+        for (CurveType type : {CurveType::Flat, CurveType::Cylinder}) {
+            CurveCommon common({cp, 4}, .25f, .25f, type, {}, &identity, &identity, false);
+            Curve curve(&common, 0.f, 1.f);
+            EXPECT_FALSE(curve.IntersectP(ray, 1));
+            EXPECT_TRUE(curve.IntersectP(ray, 3));
+            auto hit = curve.Intersect(ray, 3);
+            ASSERT_TRUE(hit.has_value());
+            EXPECT_EQ(2, hit->tHit);
+            EXPECT_TRUE(InRange(2 * d, hit->intr.pi.y));
+            EXPECT_TRUE(hit->intr.wo == Vector3f(0, -1, 0));
+        }
+    }
+
+    // At a distant origin, adding the direction rounds back to the origin.
+    Point3f cp[4] = {Point3f(-3, 0, 0), Point3f(-1, 0, 0),
+                     Point3f(1, 0, 0), Point3f(3, 0, 0)};
+    CurveCommon common({cp, 4}, .25f, .25f, CurveType::Flat, {}, &identity, &identity, false);
+    Curve curve(&common, 0.f, 1.f);
+    Ray ray(Point3f(0, 1 / step, 0), Vector3f(0, -1, 0));
+    EXPECT_FALSE(curve.IntersectP(ray, .5f / step));
+    auto hit = curve.Intersect(ray, 2 / step);
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_NEAR(1, hit->tHit * step, 1e-5f);
+}
+
 TEST(Curve, CylinderNormalOrientation) {
     Transform identity;
     Point3f cp[4] = {Point3f(-10, 0, 0), Point3f(-3, 0, 0), Point3f(3, 0, 0),

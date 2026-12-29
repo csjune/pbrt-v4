@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <pbrt/pbrt.h>
+#include <pbrt/interaction.h>
 #include <pbrt/util/rng.h>
 #include <pbrt/util/sampling.h>
 #include <pbrt/util/transform.h>
@@ -135,4 +136,32 @@ TEST(Transform, ApplyInverseExactPointTranslationError) {
     EXPECT_GE(inv.x.UpperBound(), expected + err);
     EXPECT_GE(inv.x.Width(), Float(2) * err);
     EXPECT_LE(inv.x.Width(), Float(4) * err);
+}
+
+TEST(Transform, InteractionDirectionsAtExtremeScales) {
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    const Float large = 0x1p538;
+#else
+    const Float large = 0x1p75f;
+#endif
+    // Anisotropic scaling transforms wo and the normal in opposite directions.
+    // Both squared lengths can leave the normal range in the same transform.
+    SurfaceInteraction si{};
+    si.n = si.shading.n = Normal3f(0, 1, 0);
+    si.wo = Vector3f(0, -1, 0);
+    Transform t = Scale(1, large, 1);
+    for (auto hit : {t(si), t.ApplyInverse(si)}) {
+        EXPECT_TRUE(hit.n == si.n);
+        EXPECT_TRUE(hit.shading.n == si.n);
+        EXPECT_TRUE(hit.wo == si.wo);
+    }
+
+    Interaction in{};
+    in.wo = si.wo;
+    EXPECT_TRUE(t(in).n == Normal3f(0, 0, 0));
+    EXPECT_TRUE(t.ApplyInverse(in).wo == si.wo);
+    // A subnormal squared length can round to the wrong nonzero value.
+    Float small = Float(1.5) / (large / 2);
+    Interaction angled(Point3fi(), si.n, Point2f(), Vector3f(small, -small, 0), 0);
+    EXPECT_TRUE(angled.wo == Normalize(Vector3f(1, -1, 0)));
 }

@@ -1086,3 +1086,87 @@ TEST(VolPath, TransparentAreaLightMIS) {
             << " meanTrans=" << meanTrans;
     }
 }
+
+TEST(KdTreeAggregate, CrossingAndParallelSplitPlane) {
+    // The wide triangle forces the root split at x=0. Only the narrow
+    // triangle can intersect at y=2. Mirror the scene to test both children.
+    for (Float s : {Float(-1), Float(1)}) {
+        TriangleMesh mesh(
+            Transform(), false, {0, 1, 2, 3, 4, 5},
+            {{-8 * s, 2, 2}, {0, 2, 2}, {0, 2, 3}, {0, 2, -1}, {s, 2, 0}, {0, 2, 1}}, {},
+            {}, {}, {}, Allocator());
+        auto tris = Triangle::CreateTriangles(&mesh, Allocator());
+        SimplePrimitive wide(tris[0], nullptr), narrow(tris[1], nullptr);
+        KdTreeAggregate tree({&wide, &narrow});
+        for (Float dx :
+             {Float(0), -Float(0), s * std::numeric_limits<Float>::min() / 16}) {
+            // With nonzero dx the ray crosses x=0 at t=1 despite 1/dx
+            // overflowing. With either signed zero it stays on the split.
+            Ray ray(Point3f(-dx, 0, 0), Vector3f(dx, 1, 0));
+            EXPECT_TRUE(narrow.IntersectP(ray, 4));
+            EXPECT_FALSE(tree.IntersectP(ray, 1));
+            EXPECT_TRUE(tree.IntersectP(ray, 4));
+            auto hit = tree.Intersect(ray, 4);
+            EXPECT_TRUE(hit.has_value());
+            if (hit)
+                EXPECT_EQ(2, hit->tHit);
+        }
+    }
+}
+
+TEST(KdTreeAggregate, CoplanarRayFindsCloserSibling) {
+    // Below x=0 a hit at 3 precedes another split at 5. The other
+    // root child shares the ray interval and contains a hit at 2.
+    TriangleMesh mesh(Transform(), false, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+                      {{0, 2, -1},
+                       {1, 2, 0},
+                       {0, 2, 1},
+                       {0, 3, -1},
+                       {-8, 3, 0},
+                       {0, 3, 1},
+                       {0, 5, -1},
+                       {-8, 5, 0},
+                       {0, 5, 1},
+                       {0, 7, -1},
+                       {-8, 7, 0},
+                       {0, 7, 1}},
+                      {}, {}, {}, {}, Allocator());
+    auto tris = Triangle::CreateTriangles(&mesh, Allocator());
+    SimplePrimitive a(tris[0], nullptr), b(tris[1], nullptr), c(tris[2], nullptr),
+        d(tris[3], nullptr);
+    KdTreeAggregate tree({&a, &b, &c, &d});
+    for (Float dx : {Float(0), -Float(0)}) {
+        Ray ray(Point3f(0, 0, 0), Vector3f(dx, 1, 0));
+        auto hit = tree.Intersect(ray, 10);
+        EXPECT_TRUE(hit.has_value());
+        if (hit)
+            EXPECT_EQ(2, hit->tHit);
+    }
+}
+
+TEST(Integrator, ShortOpaqueSegment) {
+    // A representable direction whose squared length rounds to zero.
+    const Float step = sizeof(Float) == 4 ? Float(0x1p-80) : Float(0x1p-560);
+    TriangleMesh mesh(Transform(), false, {0, 1, 2},
+                      {{-1, 2 * step, -1}, {1, 2 * step, -1}, {0, 2 * step, 1}}, {}, {},
+                      {}, {}, Allocator());
+    auto shapes = Triangle::CreateTriangles(&mesh, Allocator());
+    DiffuseMaterial opaque(nullptr, nullptr, nullptr);
+    SimplePrimitive face(shapes[0], &opaque);
+    BVHAggregate bvh({&face}, 1);
+    RandomWalkIntegrator integrator(1, Camera(), Sampler(), &bvh, {});
+    Ray ray(Point3f(0, 0, 0), Vector3f(0, step, 0));
+    EXPECT_TRUE(face.IntersectP(ray, 4));
+    auto hit = integrator.Intersect(ray, 4);
+    EXPECT_TRUE(hit.has_value());
+    if (hit) {
+        EXPECT_EQ(2, hit->tHit);
+        EXPECT_EQ(2 * step, hit->intr.p().y);
+    }
+    Interaction a(ray.o, Point2f()), b(ray(4), Point2f());
+    auto lambda = SampledWavelengths::SampleUniform(.5f);
+    EXPECT_FALSE(integrator.Unoccluded(a, b));
+    EXPECT_EQ(0, integrator.Tr(a, b, lambda, Sampler())[0]);
+    EXPECT_EQ(1, integrator.Tr(a, a, lambda, Sampler())[0]);
+    EXPECT_EQ(1, integrator.Tr(a, Interaction(ray(1), Point2f()), lambda, Sampler())[0]);
+}

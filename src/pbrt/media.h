@@ -39,6 +39,25 @@ namespace pbrt {
 bool GetMediumScatteringProperties(const std::string &name, Spectrum *sigma_a,
                                    Spectrum *sigma_s, Allocator alloc);
 
+PBRT_CPU_GPU inline void NormalizeMajorantRay(Ray &ray, Float &tMax) {
+    Float len2 = LengthSquared(ray.d);
+    // A finite direction can lose its length when squared. Rescale only
+    // in that range and preserve the original physical segment length.
+    if (len2 < std::numeric_limits<Float>::min() || IsInf(len2)) {
+        Float scale = MaxComponentValue(Abs(ray.d));
+        if (scale == 0) {
+            tMax = 0;
+            return;
+        }
+        ray.d = ray.d / scale;
+        tMax *= scale;
+        len2 = LengthSquared(ray.d);
+    }
+    Float length = std::sqrt(len2);
+    tMax *= length;
+    ray.d = ray.d / length;
+}
+
 // HGPhaseFunction Definition
 class HGPhaseFunction {
   public:
@@ -735,8 +754,7 @@ template <typename ConcreteMedium, typename F>
 PBRT_CPU_GPU SampledSpectrum SampleT_maj(Ray ray, Float tMax, Float u, RNG &rng,
                                          const SampledWavelengths &lambda, F callback) {
     // Normalize ray direction and update _tMax_ accordingly
-    tMax *= Length(ray.d);
-    ray.d = Normalize(ray.d);
+    NormalizeMajorantRay(ray, tMax);
 
     // Initialize _MajorantIterator_ for ray majorant sampling
     ConcreteMedium *medium = ray.medium.Cast<ConcreteMedium>();
