@@ -20,6 +20,7 @@
 
 #include <cmath>
 #include <functional>
+#include <limits>
 
 using namespace pbrt;
 
@@ -61,6 +62,16 @@ TEST(TriQuadMesh, DisplaceExtremeEdgeLengthGuards) {
         auto coarse = mesh.DisplaceInRenderSpace(t, 2 * s, displace);
         EXPECT_EQ(mesh.triIndices, coarse.triIndices);
     }
+
+    // A translation can collapse both endpoints. A diagonal can still
+    // overflow even when each transformed coordinate is finite.
+    Float large = std::numeric_limits<Float>::max();
+    Transform collapsed = Translate(Vector3f(large, large, 0));
+    Transform overflow = Scale(large, large, 1);
+    auto flat = mesh.DisplaceInRenderSpace(collapsed, 1, displace);
+    auto unbounded = mesh.DisplaceInRenderSpace(overflow, large, displace);
+    EXPECT_EQ(mesh.triIndices, flat.triIndices);
+    EXPECT_EQ(mesh.triIndices, unbounded.triIndices);
 }
 
 TEST(TriQuadMesh, SharedSplitPoint) {
