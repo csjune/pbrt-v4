@@ -12,10 +12,14 @@
 #include <pbrt/util/hash.h>
 #include <pbrt/util/parallel.h>
 #include <pbrt/util/pstd.h>
+#include <pbrt/util/transform.h>
 #include <pbrt/util/vecmath.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pbrt {
@@ -87,6 +91,24 @@ struct TriQuadMesh {
     void ComputeNormals();
 
     std::string ToString() const;
+
+    template <typename Disp>
+    TriQuadMesh DisplaceInRenderSpace(const Transform &renderFromObject, Float maxDist,
+                                      Disp &&displace, const FileLoc *loc = nullptr) const {
+        // The split decision uses the same rounded endpoints as the final mesh.
+        // Transforming a difference can change both the longest edge and ties.
+        auto dist = [&](Point3f a, Point3f b) {
+            Vector3f d = renderFromObject(b) - renderFromObject(a);
+            Float m = std::max(std::abs(d.x), std::max(std::abs(d.y), std::abs(d.z)));
+            if (m == 0 || !std::isfinite(m))
+                return m;
+            // Avoid underflow or overflow when squaring extreme edge lengths.
+            constexpr Float lo = sizeof(Float) == sizeof(double) ? Float(1e-150) : Float(1e-18);
+            constexpr Float hi = sizeof(Float) == sizeof(double) ? Float(1e150) : Float(1e18);
+            return (m >= lo && m <= hi) ? Length(d) : m * Length(d / m);
+        };
+        return Displace(dist, maxDist, std::forward<Disp>(displace), loc);
+    }
 
     template <typename Dist, typename Disp>
     TriQuadMesh Displace(Dist &&dist, Float maxDist, Disp &&displace,

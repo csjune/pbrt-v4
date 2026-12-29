@@ -32,6 +32,37 @@ static Float pUnif(RNG &rng, Float range = 10.) {
     return Lerp(rng.Uniform<Float>(), -range, range);
 }
 
+TEST(TriQuadMesh, DisplaceExtremeEdgeLengthGuards) {
+    TriQuadMesh mesh;
+    mesh.p = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+    mesh.uv = {{0, 0}, {1, 0}, {0, 1}};
+    mesh.triIndices = {0, 1, 2};
+    mesh.triFaceIndices = {17};
+    auto displace = [](Point3f *p, const Normal3f *, const Point2f *uv, int n) {
+        for (int i = 0; i < n; ++i)
+            p[i].z = uv[i].x * uv[i].y;
+    };
+    auto unit = mesh.DisplaceInRenderSpace(Transform(), 1, displace);
+    ASSERT_EQ(6u, unit.p.size());
+    ASSERT_EQ(12u, unit.triIndices.size());
+    ASSERT_EQ(4u, unit.triFaceIndices.size());
+
+    // Every length is representable, but squaring one can yield zero or infinity.
+    constexpr int power = sizeof(Float) == sizeof(double) ? 560 : 80;
+    for (int exponent : {-power, power}) {
+        Float s = std::ldexp(Float(1), exponent);
+        Transform t = Scale(s, s, s);
+        auto scaled = mesh.DisplaceInRenderSpace(t, s, displace);
+        EXPECT_EQ(unit.triIndices, scaled.triIndices);
+        EXPECT_EQ(unit.triFaceIndices, scaled.triFaceIndices);
+        EXPECT_EQ(unit.p, scaled.p);
+        EXPECT_EQ(unit.n, scaled.n);
+        EXPECT_EQ(unit.uv, scaled.uv);
+        auto coarse = mesh.DisplaceInRenderSpace(t, 2 * s, displace);
+        EXPECT_EQ(mesh.triIndices, coarse.triIndices);
+    }
+}
+
 TEST(TriQuadMesh, SharedSplitPoint) {
     TriQuadMesh mesh;
     mesh.p = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}};

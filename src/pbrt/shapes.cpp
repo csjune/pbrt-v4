@@ -1509,13 +1509,8 @@ pstd::vector<Shape> Shape::Create(
                         displacementTexName);
 
             int origTriCount = plyMesh.triIndices.size() / 3;
-            plyMesh = plyMesh.Displace(
-                [&](Point3f v0, Point3f v1) {
-                    v0 = (*renderFromObject)(v0);
-                    v1 = (*renderFromObject)(v1);
-                    return Distance(v0, v1);
-                },
-                edgeLength,
+            plyMesh = plyMesh.DisplaceInRenderSpace(
+                *renderFromObject, edgeLength,
                 [&](Point3f *p, const Normal3f *n, const Point2f *uv, int nVertices) {
                     ParallelFor(0, nVertices, [=](int i) {
                         TextureEvalContext ctx;
