@@ -1087,6 +1087,29 @@ TEST(VolPath, TransparentAreaLightMIS) {
     }
 }
 
+TEST(BVHAggregate, LargeCoincidentLeaf) {
+    // Neither identical centroids nor identical Morton codes can be split.
+    // A count truncated to 16 bits loses the last face or creates an interior node.
+    TriangleMesh mesh(Transform(), false, {0, 1, 2, 0, 1, 2},
+                      {{-1, -1, 4}, {1, -1, 4}, {0, 2, 4}}, {}, {}, {}, {1, 2},
+                      Allocator());
+    auto tris = Triangle::CreateTriangles(&mesh, Allocator());
+    SimplePrimitive a(tris[0], nullptr), b(tris[1], nullptr);
+    for (int count : {65535, 65536, 65537}) {
+        std::vector<Primitive> prims(count, &a);
+        prims.back() = &b;
+        BVHAggregate bvh(std::move(prims), 1);
+        for (Float slope : {Float(0), Float(-.25)}) {
+            Ray ray(Point3f(-4 * slope, 0, 0), Vector3f(slope, 0, 1));
+            EXPECT_TRUE(bvh.IntersectP(ray, 4));
+            EXPECT_FALSE(bvh.IntersectP(ray, NextFloatDown(Float(4))));
+            auto hit = bvh.Intersect(ray, 4);
+            ASSERT_TRUE(hit.has_value());
+            EXPECT_EQ(2, hit->intr.faceIndex) << "count=" << count;
+        }
+    }
+}
+
 TEST(BVHAggregate, InitialTriangleEndpoint) {
     TriangleMesh mesh(Transform(), false, {0, 1, 2},
                       {{-1, -1, 4}, {1, -1, 4}, {0, 1, 4}}, {}, {}, {}, {}, Allocator());

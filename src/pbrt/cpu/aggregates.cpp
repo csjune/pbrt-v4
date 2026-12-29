@@ -132,8 +132,9 @@ struct alignas(32) LinearBVHNode {
         int primitivesOffset;   // leaf
         int secondChildOffset;  // interior
     };
-    uint16_t nPrimitives;  // 0 -> interior node
-    uint8_t axis;          // interior node: xyz
+    // Positive values store the full leaf count. Interior nodes store -axis.
+    // Coincident centroids can make an arbitrarily large unsplit leaf.
+    int countOrNegAxis;
 };
 
 // BVHAggregate Method Definitions
@@ -512,13 +513,11 @@ int BVHAggregate::flattenBVH(BVHBuildNode *node, int *offset) {
     int nodeOffset = (*offset)++;
     if (node->nPrimitives > 0) {
         CHECK(!node->children[0] && !node->children[1]);
-        CHECK_LT(node->nPrimitives, 65536);
         linearNode->primitivesOffset = node->firstPrimOffset;
-        linearNode->nPrimitives = node->nPrimitives;
+        linearNode->countOrNegAxis = node->nPrimitives;
     } else {
         // Create interior flattened BVH node
-        linearNode->axis = node->splitAxis;
-        linearNode->nPrimitives = 0;
+        linearNode->countOrNegAxis = -node->splitAxis;
         flattenBVH(node->children[0], offset);
         linearNode->secondChildOffset = flattenBVH(node->children[1], offset);
     }
@@ -549,9 +548,9 @@ pstd::optional<ShapeIntersection> BVHAggregate::Intersect(const Ray &ray,
         const LinearBVHNode *node = &nodes[currentNodeIndex];
         // Check ray against BVH node
         if (node->bounds.IntersectP(ray.o, ray.d, boundsLimit, invDir, dirIsNeg)) {
-            if (node->nPrimitives > 0) {
+            if (node->countOrNegAxis > 0) {
                 // Intersect ray with primitives in leaf BVH node
-                for (int i = 0; i < node->nPrimitives; ++i) {
+                for (int i = 0; i < node->countOrNegAxis; ++i) {
                     // Check for intersection with primitive in BVH node
                     pstd::optional<ShapeIntersection> primSi =
                         primitives[node->primitivesOffset + i].Intersect(ray, tMax);
@@ -567,7 +566,7 @@ pstd::optional<ShapeIntersection> BVHAggregate::Intersect(const Ray &ray,
 
             } else {
                 // Put far BVH node on _nodesToVisit_ stack, advance to near node
-                if (dirIsNeg[node->axis]) {
+                if (dirIsNeg[-node->countOrNegAxis]) {
                     nodesToVisit[toVisitOffset++] = currentNodeIndex + 1;
                     currentNodeIndex = node->secondChildOffset;
                 } else {
@@ -603,8 +602,8 @@ bool BVHAggregate::IntersectP(const Ray &ray, Float tMax) const {
         const LinearBVHNode *node = &nodes[currentNodeIndex];
         if (node->bounds.IntersectP(ray.o, ray.d, boundsLimit, invDir, dirIsNeg)) {
             // Process BVH node _node_ for traversal
-            if (node->nPrimitives > 0) {
-                for (int i = 0; i < node->nPrimitives; ++i) {
+            if (node->countOrNegAxis > 0) {
+                for (int i = 0; i < node->countOrNegAxis; ++i) {
                     if (primitives[node->primitivesOffset + i].IntersectP(ray, tMax)) {
                         bvhNodesVisited += nodesVisited;
                         return true;
@@ -614,7 +613,7 @@ bool BVHAggregate::IntersectP(const Ray &ray, Float tMax) const {
                     break;
                 currentNodeIndex = nodesToVisit[--toVisitOffset];
             } else {
-                if (dirIsNeg[node->axis] != 0) {
+                if (dirIsNeg[-node->countOrNegAxis] != 0) {
                     /// second child first
                     nodesToVisit[toVisitOffset++] = currentNodeIndex + 1;
                     currentNodeIndex = node->secondChildOffset;
