@@ -835,6 +835,30 @@ static void TestRoundTrip(const char *fn) {
     EXPECT_TRUE(RemoveFile(filename.c_str()));
 }
 
+TEST(ImageIO, MipBasePreservesByteCodes) {
+    for (const char *name : {"linear", "sRGB", "gamma 1.8", "gamma 2.2"}) {
+        ColorEncoding enc = ColorEncoding::Get(name, Allocator());
+        for (Point2i res : {Point2i(1, 1), Point2i(16, 16), Point2i(1, 256)}) {
+            pstd::vector<uint8_t> pixels(res.x * res.y);
+            for (int i = 0; i < int(pixels.size()); ++i)
+                pixels[i] = uint8_t(i + 1);
+            Image img(pixels, res, {"Y"}, enc);
+            pstd::pmr::monotonic_buffer_resource storage;
+            Allocator alloc = res.x == 1 ? Allocator(&storage) : Allocator();
+            auto levels = Image::GeneratePyramid(std::move(img), WrapMode::Repeat, alloc);
+            ASSERT_FALSE(levels.empty());
+            ASSERT_EQ(res, levels[0].Resolution());
+            for (int i = 0; i < int(pixels.size()); ++i) {
+                Point2i p(i % res.x, i / res.x);
+                EXPECT_EQ(pixels[i], *static_cast<const uint8_t *>(levels[0].RawPointer(p)))
+                    << name << " byte " << i;
+                if (enc.Is<LinearColorEncoding>())
+                    EXPECT_EQ(Float(pixels[i]) / Float(255), levels[0].GetChannel(p, 0));
+            }
+        }
+    }
+}
+
 TEST(ImageIO, RoundTripEXR) {
     TestRoundTrip("out.exr");
 }

@@ -432,7 +432,7 @@ class LinearColorEncoding {
     void ToLinear(pstd::span<const uint8_t> vin, pstd::span<Float> vout) const {
         DCHECK_EQ(vin.size(), vout.size());
         for (size_t i = 0; i < vin.size(); ++i)
-            vout[i] = vin[i] / 255.f;
+            vout[i] = vin[i] / Float(255);
     }
 
     PBRT_CPU_GPU

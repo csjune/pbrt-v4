@@ -319,23 +319,38 @@ pstd::vector<Image> Image::GeneratePyramid(Image image, WrapMode2D wrapMode,
     PixelFormat origFormat = image.format;
     int nChannels = image.NChannels();
     ColorEncoding origEncoding = image.encoding;
-    // Prepare _image_ for building pyramid
-    if (!IsPowerOf2(image.resolution[0]) || !IsPowerOf2(image.resolution[1]))
+    bool resize = !IsPowerOf2(image.resolution[0]) || !IsPowerOf2(image.resolution[1]);
+    if (resize)
         image = image.FloatResizeUp(
             Point2i(RoundUpPow2(image.resolution[0]), RoundUpPow2(image.resolution[1])),
             wrapMode);
-    else if (!Is32Bit(image.format))
-        image = image.ConvertToFormat(PixelFormat::Float);
-    CHECK(Is32Bit(image.format));
 
-    // Initialize levels of pyramid from _image_
     int nLevels = 1 + Log2Int(std::max(image.resolution[0], image.resolution[1]));
     pstd::vector<Image> pyramid(alloc);
     pyramid.reserve(nLevels);
+    // Decoding and re-encoding a custom gamma curve is lossy. Preserve
+    // existing source bytes when level zero requires no resampling.
+    bool keepSource = !resize && origFormat == PixelFormat::U256;
+    if (keepSource) {
+        if (image.p8.get_allocator() == alloc)
+            pyramid.push_back(std::move(image));
+        else {
+            Image base(origFormat, image.resolution, image.channelNames, origEncoding, alloc);
+            std::copy(image.p8.begin(), image.p8.end(), base.p8.begin());
+            pyramid.push_back(std::move(base));
+        }
+        if (nLevels == 1)
+            return pyramid;
+        image = pyramid[0].ConvertToFormat(PixelFormat::Float);
+    } else if (!Is32Bit(image.format))
+        image = image.ConvertToFormat(PixelFormat::Float);
+    CHECK(Is32Bit(image.format));
+
     for (int i = 0; i < nLevels - 1; ++i) {
-        // Initialize $i+1$st level from $i$th level and copy $i$th into pyramid
-        pyramid.push_back(
-            Image(origFormat, image.resolution, image.channelNames, origEncoding, alloc));
+        bool writeLevel = i != 0 || !keepSource;
+        if (writeLevel)
+            pyramid.push_back(
+                Image(origFormat, image.resolution, image.channelNames, origEncoding, alloc));
         // Initialize _nextImage_ for $i+1$st level
         Point2i nextResolution(std::max(1, image.resolution[0] / 2),
                                std::max(1, image.resolution[1] / 2));
@@ -366,6 +381,8 @@ pstd::vector<Image> Image::GeneratePyramid(Image image, WrapMode2D wrapMode,
                          image.p32[srcOffset + srcDeltas[3]]) /
                         4;
 
+            if (!writeLevel)
+                return;
             // Copy two scanlines from _image_ out to its pyramid level
             int yStart = 2 * y;
             int yEnd = std::min(2 * int(y) + 2, image.resolution[1]);
