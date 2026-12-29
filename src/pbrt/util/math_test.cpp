@@ -330,7 +330,7 @@ TEST(Math, DifferenceOfProducts) {
             return std::pow(10, logu);
         };
         Float a = r(), b = r(), c = r(), d = r();
-        Float sign = rng.Uniform<Float>() < -0.5 ? -1 : 1;
+        Float sign = rng.Uniform<Float>() < 0.5 ? -1 : 1;
         b *= sign;
         c *= sign;
         Float dp = DifferenceOfProducts(a, b, c, d);
@@ -350,7 +350,7 @@ TEST(Math, SumOfProducts) {
         };
         // Make sure mixed signs...
         Float a = r(), b = r(), c = r(), d = -r();
-        Float sign = rng.Uniform<Float>() < -0.5 ? -1 : 1;
+        Float sign = rng.Uniform<Float>() < 0.5 ? -1 : 1;
         b *= sign;
         c *= sign;
         Float sp = SumOfProducts(a, b, c, d);
@@ -403,8 +403,8 @@ TEST(Math, GaussianIntegral) {
     for (int i = 0; i < sizeof(muSigma) / sizeof(muSigma[0]); ++i) {
         RNG rng;
         for (int j = 0; j < 5; ++j) {
-            Float x0 = -5 + 10 + rng.Uniform<Float>();
-            Float x1 = -5 + 10 + rng.Uniform<Float>();
+            Float x0 = -5 + 10 * rng.Uniform<Float>();
+            Float x1 = -5 + 10 * rng.Uniform<Float>();
             if (x0 > x1)
                 pstd::swap(x0, x1);
 
@@ -832,6 +832,7 @@ TEST(FloatInterval, FMA) {
             EXPECT_GE(v.LowerBound(), vp.LowerBound()) << v << " vs " << vp;
             EXPECT_LE(v.UpperBound(), vp.UpperBound()) << v << " vs " << vp;
 
+            ++ratioCount;
             nBetter +=
                 (v.LowerBound() > vp.LowerBound() || v.UpperBound() < vp.UpperBound());
         }
@@ -873,7 +874,7 @@ TEST(FloatInterval, DifferenceOfProducts) {
         Interval c = Abs(getFloat(rng));
         Interval d = Abs(getFloat(rng));
 
-        Float sign = rng.Uniform<Float>() < -0.5 ? -1 : 1;
+        Float sign = rng.Uniform<Float>() < 0.5 ? -1 : 1;
         b *= sign;
         c *= sign;
 
@@ -900,7 +901,7 @@ TEST(FloatInterval, SumOfProducts) {
         Interval c = Abs(getFloat(rng));
         Interval d = -Abs(getFloat(rng));
 
-        Float sign = rng.Uniform<Float>() < -0.5 ? -1 : 1;
+        Float sign = rng.Uniform<Float>() < 0.5 ? -1 : 1;
         b *= sign;
         c *= sign;
 

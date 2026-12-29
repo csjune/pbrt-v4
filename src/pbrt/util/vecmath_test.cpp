@@ -107,9 +107,11 @@ TEST(Point2, InvertBilinear) {
 TEST(Vector, AngleBetween) {
     EXPECT_EQ(0, AngleBetween(Vector3f(1, 0, 0), Vector3f(1, 0, 0)));
 
-    EXPECT_LT(std::abs(AngleBetween(Vector3f(0, 0, 1), Vector3f(0, 0, -1))) - Pi, 1e-7);
-    EXPECT_LT(std::abs(AngleBetween(Vector3f(1, 0, 0), Vector3f(0, 1, 0))) - Pi / 2,
-              1e-7);
+    EXPECT_EQ(Pi, AngleBetween(Vector3f(0, 0, 1), Vector3f(0, 0, -1)));
+    // The half-chord sqrt(2) / 2 is rounded before evaluating asin.
+    Float angle = AngleBetween(Vector3f(1, 0, 0), Vector3f(0, 1, 0));
+    EXPECT_GE(angle, NextFloatDown(Pi / 2));
+    EXPECT_LE(angle, NextFloatUp(Pi / 2));
 
     Vector3f x = Normalize(Vector3f(1, -3, 10));
     EXPECT_EQ(0, AngleBetween(x, x));
