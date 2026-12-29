@@ -127,8 +127,8 @@ int main(int argc, char *argv[]) {
 
         std::string cropWindow, pixelBounds, pixel, pixelMaterial;
         if (ParseArg(&iter, args.end(), "cropwindow", &cropWindow, onError)) {
-            std::vector<Float> c = SplitStringToFloats(cropWindow, ',');
-            if (c.size() != 4) {
+            Float c[4];
+            if (!initArg(cropWindow, pstd::span<Float>(c))) {
                 usage("Didn't find four values after --cropwindow");
                 return 1;
             }
