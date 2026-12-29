@@ -1307,7 +1307,9 @@ struct PLSample {
     Float pdf;
 };
 
-template <size_t Dimension = 0>
+// Stored samples and CDFs are floats. A spectral table can retain the
+// interpolated Float value without changing the rounding of density lookups.
+template <size_t Dimension = 0, typename Evaluation = float>
 class PiecewiseLinear2D {
   private:
     using FloatStorage = pstd::vector<float>;
@@ -1469,25 +1471,7 @@ class PiecewiseLinear2D {
 
         /* Look up parameter-related indices and weights (if Dimension != 0) */
         float param_weight[2 * ArraySize];
-        uint32_t slice_offset = 0u;
-        for (size_t dim = 0; dim < Dimension; ++dim) {
-            if (m_param_size[dim] == 1) {
-                param_weight[2 * dim] = 1.f;
-                param_weight[2 * dim + 1] = 0.f;
-                continue;
-            }
-
-            uint32_t param_index = FindInterval(m_param_size[dim], [&](uint32_t idx) {
-                return m_param_values[dim].data()[idx] <= param[dim];
-            });
-
-            Float p0 = m_param_values[dim][param_index],
-                  p1 = m_param_values[dim][param_index + 1];
-
-            param_weight[2 * dim + 1] = Clamp((param[dim] - p0) / (p1 - p0), 0, 1);
-            param_weight[2 * dim] = 1.f - param_weight[2 * dim + 1];
-            slice_offset += m_param_strides[dim] * param_index;
-        }
+        uint32_t slice_offset = LookupParameters(param, param_weight);
 
         /* Sample the row first */
         uint32_t offset = 0;
@@ -1570,25 +1554,7 @@ class PiecewiseLinear2D {
 
         /* Look up parameter-related indices and weights (if Dimension != 0) */
         float param_weight[2 * ArraySize];
-        uint32_t slice_offset = 0u;
-        for (size_t dim = 0; dim < Dimension; ++dim) {
-            if (m_param_size[dim] == 1) {
-                param_weight[2 * dim] = 1.f;
-                param_weight[2 * dim + 1] = 0.f;
-                continue;
-            }
-
-            uint32_t param_index = FindInterval(m_param_size[dim], [&](uint32_t idx) {
-                return m_param_values[dim][idx] <= param[dim];
-            });
-
-            float p0 = m_param_values[dim][param_index],
-                  p1 = m_param_values[dim][param_index + 1];
-
-            param_weight[2 * dim + 1] = Clamp((param[dim] - p0) / (p1 - p0), 0.f, 1.f);
-            param_weight[2 * dim] = 1.f - param_weight[2 * dim + 1];
-            slice_offset += m_param_strides[dim] * param_index;
-        }
+        uint32_t slice_offset = LookupParameters(param, param_weight);
 
         /* Fetch values at corners of bilinear patch */
         sample.x *= m_inv_patch_size.x;
@@ -1654,7 +1620,7 @@ class PiecewiseLinear2D {
      * parameterized by \c param if applicable.
      */
     template <typename... Ts>
-    PBRT_CPU_GPU float Evaluate(Point2f pos, Ts... params) const {
+    PBRT_CPU_GPU Evaluation Evaluate(Point2f pos, Ts... params) const {
         static_assert((std::is_arithmetic_v<Ts> && ...),
                       "Additional parameters must be numeric values");
         static_assert(sizeof...(Ts) == Dimension,
@@ -1663,28 +1629,7 @@ class PiecewiseLinear2D {
 
         /* Look up parameter-related indices and weights (if Dimension != 0) */
         float param_weight[2 * ArraySize];
-        uint32_t slice_offset = 0u;
-
-        if constexpr (Dimension > 0) {
-            for (size_t dim = 0; dim < Dimension; ++dim) {
-                if (m_param_size[dim] == 1) {
-                    param_weight[2 * dim] = 1.f;
-                    param_weight[2 * dim + 1] = 0.f;
-                    continue;
-                }
-
-                uint32_t param_index = FindInterval(m_param_size[dim], [&](uint32_t idx) {
-                    return m_param_values[dim][idx] <= param[dim];
-                });
-
-                float p0 = m_param_values[dim][param_index],
-                      p1 = m_param_values[dim][param_index + 1];
-
-                param_weight[2 * dim + 1] = Clamp((param[dim] - p0) / (p1 - p0), 0.f, 1.f);
-                param_weight[2 * dim] = 1.f - param_weight[2 * dim + 1];
-                slice_offset += m_param_strides[dim] * param_index;
-            }
-        }
+        uint32_t slice_offset = LookupParameters(param, param_weight);
 
         /* Compute linear interpolation weights */
         pos.x *= m_inv_patch_size.x;
@@ -1721,6 +1666,37 @@ class PiecewiseLinear2D {
     }
 
   private:
+    // Use the same weights for sampling, inversion and evaluation. Subtract
+    // the knots in Float before rounding the weight to the table precision.
+    PBRT_CPU_GPU static void ParameterWeights(Float x, Float lo, Float hi, float *w) {
+        w[1] = Clamp((x - lo) / (hi - lo), 0.f, 1.f);
+        w[0] = 1.f - w[1];
+    }
+
+    PBRT_CPU_GPU uint32_t LookupParameter(size_t dim, Float x, float *w) const {
+        if (m_param_size[dim] == 1) {
+            w[0] = 1.f;
+            w[1] = 0.f;
+            return 0;
+        }
+        const float *values = m_param_values[dim].data();
+        auto before = [&](size_t j) { return values[j] <= x; };
+        uint32_t i = FindInterval(m_param_size[dim], before);
+        ParameterWeights(x, values[i], values[i + 1], w);
+        return i;
+    }
+
+    PBRT_CPU_GPU uint32_t LookupParameters(const pstd::array<Float, Dimension> &param,
+                                           float *weights) const {
+        uint32_t slice = 0;
+        if constexpr (Dimension > 0) {
+            for (size_t dim = 0; dim < Dimension; ++dim)
+                slice += m_param_strides[dim] *
+                         LookupParameter(dim, param[dim], weights + 2 * dim);
+        }
+        return slice;
+    }
+
     template <size_t Dim, std::enable_if_t<Dim != 0, int> = 0>
     PBRT_CPU_GPU Float lookup(const float *data, uint32_t i0, uint32_t size,
                               const float *param_weight) const {
