@@ -102,8 +102,9 @@ const RGBColorSpace *ImageMetadata::GetColorSpace() const {
     return RGBColorSpace::sRGB;
 }
 
-template <typename F>
-void ForExtent(const Bounds2i &extent, WrapMode2D wrapMode, const Image &image, F op) {
+template <typename Black, typename F>
+void ForExtent(const Bounds2i &extent, WrapMode2D wrapMode, const Image &image,
+               Black black, F op) {
     CHECK_LT(extent.pMin.x, extent.pMax.x);
     CHECK_LT(extent.pMin.y, extent.pMax.y);
 
@@ -121,8 +122,11 @@ void ForExtent(const Bounds2i &extent, WrapMode2D wrapMode, const Image &image, 
         for (int y = extent.pMin[1]; y < extent.pMax[1]; ++y) {
             for (int x = 0; x < nx; ++x) {
                 Point2i p(extent.pMin[0] + x, y);
-                // FIXME: this will return false on Black wrap mode
-                CHECK(RemapPixelCoords(&p, image.Resolution(), wrapMode));
+                if (!RemapPixelCoords(&p, image.Resolution(), wrapMode)) {
+                    // A resampling footprint can extend beyond a black border.
+                    black(nc);
+                    continue;
+                }
                 int offset = image.PixelOffset(p);
                 for (int c = 0; c < nc; ++c)
                     op(offset++);
@@ -669,6 +673,10 @@ void Image::CopyRectOut(const Bounds2i &extent, pstd::span<float> buf,
     CHECK_GE(buf.size(), extent.Area() * NChannels());
 
     auto bufIter = buf.begin();
+    auto black = [&bufIter](int nc) {
+        for (int c = 0; c < nc; ++c)
+            *bufIter++ = 0.f;
+    };
     switch (format) {
     case PixelFormat::U256:
         if (Intersect(extent, Bounds2i({0, 0}, resolution)) == extent) {
@@ -698,7 +706,7 @@ void Image::CopyRectOut(const Bounds2i &extent, pstd::span<float> buf,
             }
         } else {
             int nc = NChannels();
-            ForExtent(extent, wrapMode, *this, [&bufIter, nc, this](int offset) {
+            ForExtent(extent, wrapMode, *this, black, [&bufIter, nc, this](int offset) {
                 if (alphaChannel >= 0 && (offset % nc) == alphaChannel) {
                     *bufIter = p8[offset] / 255.f;
                 } else {
@@ -716,12 +724,12 @@ void Image::CopyRectOut(const Bounds2i &extent, pstd::span<float> buf,
         break;
 
     case PixelFormat::Half:
-        ForExtent(extent, wrapMode, *this,
+        ForExtent(extent, wrapMode, *this, black,
                   [&bufIter, this](int offset) { *bufIter++ = Float(p16[offset]); });
         break;
 
     case PixelFormat::Float:
-        ForExtent(extent, wrapMode, *this,
+        ForExtent(extent, wrapMode, *this, black,
                   [&bufIter, this](int offset) { *bufIter++ = Float(p32[offset]); });
         break;
 
@@ -734,6 +742,7 @@ void Image::CopyRectIn(const Bounds2i &extent, pstd::span<const float> buf) {
     CHECK_GE(buf.size(), extent.Area() * NChannels());
 
     auto bufIter = buf.begin();
+    auto black = [](int) { LOG_FATAL("Clamped writes must map to an image pixel"); };
     switch (format) {
     case PixelFormat::U256:
         if (Intersect(extent, Bounds2i({0, 0}, resolution)) == extent) {
@@ -761,7 +770,7 @@ void Image::CopyRectIn(const Bounds2i &extent, pstd::span<const float> buf) {
             }
         } else {
             int nc = NChannels();
-            ForExtent(extent, WrapMode::Clamp, *this, [&bufIter, nc, this](int offset) {
+            ForExtent(extent, WrapMode::Clamp, *this, black, [&bufIter, nc, this](int offset) {
                 Float v = *bufIter++;
                 if (alphaChannel >= 0 && (offset % nc) == alphaChannel)
                     p8[offset] = uint8_t(Clamp(v * 255.f + 0.5f, 0, 255));
@@ -772,12 +781,12 @@ void Image::CopyRectIn(const Bounds2i &extent, pstd::span<const float> buf) {
         break;
 
     case PixelFormat::Half:
-        ForExtent(extent, WrapMode::Clamp, *this,
+        ForExtent(extent, WrapMode::Clamp, *this, black,
                   [&bufIter, this](int offset) { p16[offset] = Half(*bufIter++); });
         break;
 
     case PixelFormat::Float:
-        ForExtent(extent, WrapMode::Clamp, *this,
+        ForExtent(extent, WrapMode::Clamp, *this, black,
                   [&bufIter, this](int offset) { p32[offset] = *bufIter++; });
         break;
 

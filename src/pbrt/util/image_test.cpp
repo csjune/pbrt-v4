@@ -219,6 +219,33 @@ TEST(Image, GetSetBGR) {
     }
 }
 
+TEST(Image, CopyRectOutBlackBorders) {
+    Point2i res(3, 2);
+    Bounds2i extent({-2, -1}, {5, 4});
+    for (auto format : {PixelFormat::U256, PixelFormat::Half, PixelFormat::Float}) {
+        Image image(format, res, {"R", "G", "B", "A"}, ColorEncoding::sRGB);
+        for (int y = 0; y < res.y; ++y)
+            for (int x = 0; x < res.x; ++x)
+                for (int c = 0; c < 4; ++c)
+                    image.SetChannel({x, y}, c, Float(1 + 12 * y + 4 * x + c) / 32);
+
+        for (WrapMode2D wrap : {WrapMode2D(WrapMode::Black),
+                                WrapMode2D(WrapMode::Black, WrapMode::Repeat),
+                                WrapMode2D(WrapMode::Clamp, WrapMode::Black)}) {
+            // Include a guard beyond the requested rectangle. Check the next
+            // scanline as well as leading, trailing and fully black pixels.
+            std::vector<float> pixels(extent.Area() * 4 + 1, -1.f);
+            image.CopyRectOut(extent, pstd::MakeSpan(pixels), wrap);
+            int i = 0;
+            for (int y = extent.pMin.y; y < extent.pMax.y; ++y)
+                for (int x = extent.pMin.x; x < extent.pMax.x; ++x)
+                    for (int c = 0; c < 4; ++c)
+                        EXPECT_EQ(pixels[i++], float(image.GetChannel({x, y}, c, wrap)));
+            EXPECT_EQ(pixels[i], -1.f);
+        }
+    }
+}
+
 TEST(Image, CopyRectOut) {
     Point2i res(29, 14);
 
