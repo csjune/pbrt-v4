@@ -8,6 +8,7 @@
 
 #include <pbrt/bsdf.h>
 #include <pbrt/interaction.h>
+#include <pbrt/materials.h>
 #include <pbrt/options.h>
 #include <pbrt/paramdict.h>
 #include <pbrt/shapes.h>
@@ -26,6 +27,51 @@
 #include <functional>
 
 using namespace pbrt;
+
+TEST(MixMaterial, StableNamedPairSampling) {
+    pstd::pmr::monotonic_buffer_resource arena;
+    Allocator alloc(&arena);
+    auto makeMix = [&](const char *first, const char *second) {
+        ParsedParameter names(FileLoc{});
+        names.type = "string";
+        names.name = "materials";
+        names.AddString(first);
+        names.AddString(second);
+        ParsedParameterVector params;
+        params.push_back(&names);
+        ParameterDictionary dict(params, RGBColorSpace::sRGB);
+        NamedTextures textures;
+        TextureParameterDictionary tpd(&dict, &textures);
+        std::map<std::string, Material> materials;
+        for (auto name : {first, second})
+            materials[name] = alloc.new_object<DiffuseMaterial>(nullptr, nullptr, nullptr);
+        return Material::Create("mix", tpd, nullptr, materials, nullptr, alloc)
+            .Cast<MixMaterial>();
+    };
+
+    auto a = makeMix("ab", "c"), b = makeMix("ab", "c"), c = makeMix("a", "bc");
+    auto reversed = makeMix("c", "ab");
+    ASSERT_NE(a->GetMaterial(0), b->GetMaterial(0));
+    MaterialEvalContext ctx;
+    ctx.wo = Vector3f(0, 0, 1);
+    auto first = [&](const MixMaterial *mix) {
+        return mix->ChooseMaterial(UniversalTextureEvaluator(), ctx) == mix->GetMaterial(0);
+    };
+    const uint64_t ab = HashBuffer("ab", 2), cKey = HashBuffer("c", 1);
+    int selected = 0, different = 0;
+    for (int i = 0; i < 4096; ++i) {
+        ctx.p = Point3f(i, 0, 0);
+        ASSERT_EQ(first(a), first(b));
+        ASSERT_EQ(first(a), 0.5f < HashFloat(ctx.p, ctx.wo, ab, cKey));
+        ASSERT_EQ(first(reversed), 0.5f < HashFloat(ctx.p, ctx.wo, cKey, ab));
+        selected += first(a);
+        different += first(a) != first(c);
+    }
+    // The default 50:50 mix retains both outcomes and distinct pairs do not
+    // reuse the same random dimension (even if concatenated names coincide).
+    EXPECT_NEAR(selected, 2048, 192);
+    EXPECT_NEAR(different, 2048, 192);
+}
 
 /* The null hypothesis will be rejected when the associated
    p-value is below the significance level specified here. */

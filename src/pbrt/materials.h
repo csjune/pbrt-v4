@@ -276,7 +276,8 @@ class MixMaterial {
     using BSSRDF = void;
 
     // MixMaterial Public Methods
-    MixMaterial(Material m[2], FloatTexture amount) : amount(amount) {
+    MixMaterial(Material m[2], FloatTexture amount, uint64_t key0, uint64_t key1)
+        : amount(amount), keys{key0, key1} {
         materials[0] = m[0];
         materials[1] = m[1];
     }
@@ -289,7 +290,7 @@ class MixMaterial {
             return materials[0];
         if (amt >= 1)
             return materials[1];
-        Float u = HashFloat(ctx.p, ctx.wo, materials[0], materials[1]);
+        Float u = HashFloat(ctx.p, ctx.wo, keys[0], keys[1]);
         return (amt < u) ? materials[0] : materials[1];
     }
 
@@ -314,7 +315,7 @@ class MixMaterial {
         return nullptr;
     }
 
-    static MixMaterial *Create(Material materials[2],
+    static MixMaterial *Create(Material materials[2], uint64_t key0, uint64_t key1,
                                const TextureParameterDictionary &parameters,
                                const FileLoc *loc, Allocator alloc);
 
@@ -347,6 +348,7 @@ class MixMaterial {
     // MixMaterial Private Members
     FloatTexture amount;
     Material materials[2];
+    uint64_t keys[2];
 };
 
 // HairMaterial Definition
