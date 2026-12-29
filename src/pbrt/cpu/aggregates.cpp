@@ -7,6 +7,7 @@
 #include <pbrt/interaction.h>
 #include <pbrt/paramdict.h>
 #include <pbrt/shapes.h>
+#include <pbrt/util/cpumath.h>
 #include <pbrt/util/error.h>
 #include <pbrt/util/log.h>
 #include <pbrt/util/math.h>
@@ -815,7 +816,7 @@ KdTreeAggregate::KdTreeAggregate(std::vector<Primitive> p, int isectCost,
     // Build kd-tree aggregate
     nextFreeNode = nAllocedNodes = 0;
     if (maxDepth <= 0)
-        maxDepth = std::round(8 + 1.3f * Log2Int(int64_t(primitives.size())));
+        maxDepth = math::round(8 + 1.3f * Log2Int(int64_t(primitives.size())));
     // Compute bounds for kd-tree construction
     std::vector<Bounds3f> primBounds;
     primBounds.reserve(primitives.size());

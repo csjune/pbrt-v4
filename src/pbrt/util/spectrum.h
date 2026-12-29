@@ -13,6 +13,7 @@
 
 #include <pbrt/util/check.h>
 #include <pbrt/util/color.h>
+#include <pbrt/util/cpumath.h>
 #include <pbrt/util/float.h>
 #include <pbrt/util/hash.h>
 #include <pbrt/util/math.h>
@@ -386,13 +387,8 @@ class DenselySampledSpectrum {
     PBRT_CPU_GPU
     SampledSpectrum Sample(const SampledWavelengths &lambda) const {
         SampledSpectrum s;
-        for (int i = 0; i < NSpectrumSamples; ++i) {
-            int offset = std::lround(lambda[i]) - lambda_min;
-            if (offset < 0 || offset >= values.size())
-                s[i] = 0;
-            else
-                s[i] = values[offset];
-        }
+        for (int i = 0; i < NSpectrumSamples; ++i)
+            s[i] = Lookup(lambda[i]);
         return s;
     }
 
@@ -431,10 +427,7 @@ class DenselySampledSpectrum {
     PBRT_CPU_GPU
     Float operator()(Float lambda) const {
         DCHECK_GT(lambda, 0);
-        int offset = std::lround(lambda) - lambda_min;
-        if (offset < 0 || offset >= values.size())
-            return 0;
-        return values[offset];
+        return Lookup(lambda);
     }
 
     PBRT_CPU_GPU
@@ -450,6 +443,14 @@ class DenselySampledSpectrum {
 
   private:
     friend struct std::hash<pbrt::DenselySampledSpectrum>;
+    // Check the rounded wavelength before narrowing it. Otherwise a value
+    // such as 2^32 + 512 can wrap to an in-range integer index.
+    PBRT_CPU_GPU
+    Float Lookup(Float lambda) const {
+        double offset = double(math::round(lambda)) - lambda_min;
+        return (offset >= 0 && offset < values.size()) ? values[size_t(offset)] : 0;
+    }
+
     // DenselySampledSpectrum Private Members
     int lambda_min, lambda_max;
     pstd::vector<Float> values;
@@ -675,7 +676,7 @@ PBRT_CPU_GPU
 inline SampledSpectrum Pow(const SampledSpectrum &s, Float e) {
     SampledSpectrum ret;
     for (int i = 0; i < NSpectrumSamples; ++i)
-        ret[i] = std::pow(s[i], e);
+        ret[i] = math::pow(s[i], e);
     return ret;
 }
 
@@ -683,7 +684,7 @@ PBRT_CPU_GPU
 inline SampledSpectrum Exp(const SampledSpectrum &s) {
     SampledSpectrum ret;
     for (int i = 0; i < NSpectrumSamples; ++i)
-        ret[i] = std::exp(s[i]);
+        ret[i] = math::exp(s[i]);
     DCHECK(!ret.HasNaNs());
     return ret;
 }

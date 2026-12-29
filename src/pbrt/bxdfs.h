@@ -11,6 +11,7 @@
 #include <pbrt/interaction.h>
 #include <pbrt/media.h>
 #include <pbrt/options.h>
+#include <pbrt/util/cpumath.h>
 #include <pbrt/util/math.h>
 #include <pbrt/util/memory.h>
 #include <pbrt/util/pstd.h>
@@ -976,8 +977,8 @@ class HairBxDF {
                                  Float sinTheta_o, Float v) {
         Float a = cosTheta_i * cosTheta_o / v, b = sinTheta_i * sinTheta_o / v;
         Float mp = (v <= .1)
-                       ? (FastExp(LogI0(a) - b - 1 / v + 0.6931f + std::log(1 / (2 * v))))
-                       : (FastExp(-b) * I0(a)) / (std::sinh(1 / v) * 2 * v);
+                       ? (FastExp(LogI0(a) - b - 1 / v + 0.6931f + math::log(1 / (2 * v))))
+                       : (FastExp(-b) * I0(a)) / (math::sinh(1 / v) * 2 * v);
         DCHECK(!IsInf(mp) && !IsNaN(mp));
         return mp;
     }

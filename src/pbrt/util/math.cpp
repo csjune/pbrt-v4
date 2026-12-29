@@ -2,6 +2,7 @@
 // The pbrt source code is licensed under the Apache License, Version 2.0.
 // SPDX: Apache-2.0
 
+#include <pbrt/util/cpumath.h>
 #include <pbrt/util/math.h>
 
 #include <pbrt/util/check.h>
@@ -307,8 +308,8 @@ PBRT_CPU_GPU Vector3f EqualAreaSquareToSphere(Point2f p) {
     Float z = pstd::copysign(1 - Sqr(r), signedDistance);
 
     // Compute $\cos\phi$ and $\sin\phi$ for original quadrant and return vector
-    Float cosPhi = pstd::copysign(std::cos(phi), u);
-    Float sinPhi = pstd::copysign(std::sin(phi), v);
+    Float cosPhi = pstd::copysign(math::cos(phi), u);
+    Float sinPhi = pstd::copysign(math::sin(phi), v);
     return Vector3f(cosPhi * r * SafeSqrt(2 - Sqr(r)), sinPhi * r * SafeSqrt(2 - Sqr(r)),
                     z);
 }

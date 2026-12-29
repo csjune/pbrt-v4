@@ -41,6 +41,7 @@
 #define _USE_MATH_DEFINES
 #endif
 #include <cmath>
+#include <pbrt/util/cpumath.h>
 #include <cstdint>
 #include <vector>
 #include <string>
@@ -510,7 +511,7 @@ static float sRGB2Linear(float sRGBColor)
     if (sRGBColor <= 0.04045f)
         return sRGBColor / 12.92f;
     else
-        return powf((sRGBColor + 0.055f) / 1.055f, 2.4f);
+        return pbrt::math::pow((sRGBColor + 0.055f) / 1.055f, 2.4f);
 }
 
 static float Linear2sRGB(float linearColor)
@@ -518,7 +519,7 @@ static float Linear2sRGB(float linearColor)
     if (linearColor <= 0.0031308f)
         return linearColor * 12.92f;
     else
-        return 1.055f * powf(linearColor, 1.0f / 2.4f) - 0.055f;
+        return 1.055f * pbrt::math::pow(linearColor, 1.0f / 2.4f) - 0.055f;
 }
 
 color3& color3::sRGB2LinearRGB()
@@ -610,9 +611,9 @@ color3& color3::XYZ2CIELab(const color3 reference_illuminant)     // the default
     xyz.x /= reference_illuminant.x;
     xyz.y /= reference_illuminant.y;
     xyz.z /= reference_illuminant.z;
-    xyz.x = xyz.x > 0.008856 ? powf(xyz.x, 1.0f / 3.0f) : 7.787f * xyz.x + 16.0f / 116.0f;
-    xyz.y = xyz.y > 0.008856 ? powf(xyz.y, 1.0f / 3.0f) : 7.787f * xyz.y + 16.0f / 116.0f;
-    xyz.z = xyz.z > 0.008856 ? powf(xyz.z, 1.0f / 3.0f) : 7.787f * xyz.z + 16.0f / 116.0f;
+    xyz.x = xyz.x > 0.008856 ? pbrt::math::pow(xyz.x, 1.0f / 3.0f) : 7.787f * xyz.x + 16.0f / 116.0f;
+    xyz.y = xyz.y > 0.008856 ? pbrt::math::pow(xyz.y, 1.0f / 3.0f) : 7.787f * xyz.y + 16.0f / 116.0f;
+    xyz.z = xyz.z > 0.008856 ? pbrt::math::pow(xyz.z, 1.0f / 3.0f) : 7.787f * xyz.z + 16.0f / 116.0f;
     x = 116.0f * xyz.y - 16.0f;
     y = 500.0f * (xyz.x - xyz.y);
     z = 200.0f * (xyz.y - xyz.z);
@@ -643,7 +644,7 @@ static float HyAB(color3& refPixel, color3& testPixel)
 
 static float Gaussian(const float x, const float y, const float sigma)
 {
-    return expf(-(x * x + y * y) / (2.0f * sigma * sigma));
+    return pbrt::math::exp(-(x * x + y * y) / (2.0f * sigma * sigma));
 }
 
 class image
@@ -673,7 +674,7 @@ static float GaussSum(const float x2, const float a1, const float b1, const floa
 {
     const float pi = float(M_PI);
     const float pi_sq = float(M_PI * M_PI);
-    return a1 * sqrtf(pi / b1) * expf(-pi_sq * x2 / b1) + a2 * sqrtf(pi / b2) * expf(-pi_sq * x2 / b2);
+    return a1 * sqrtf(pi / b1) * pbrt::math::exp(-pi_sq * x2 / b1) + a2 * sqrtf(pi / b2) * pbrt::math::exp(-pi_sq * x2 / b2);
 }
 
 void image::generateSpatialFilter(const float ppd)
@@ -785,7 +786,7 @@ static float computeMaxDistance()
     color3 greenLabHunt = color3(greenLab.x, Hunt(greenLab.x, greenLab.y), Hunt(greenLab.x, greenLab.z));
     color3 blueLabHunt = color3(blueLab.x, Hunt(blueLab.x, blueLab.y), Hunt(blueLab.x, blueLab.z));
 
-    return powf(HyAB(greenLabHunt, blueLabHunt), gqc);
+    return pbrt::math::pow(HyAB(greenLabHunt, blueLabHunt), gqc);
 }
 
 void image::computeColorDifference(image& preprocessedReference, image& preprocessedTest)
@@ -805,7 +806,7 @@ void image::computeColorDifference(image& preprocessedReference, image& preproce
             color3 testPixel = preprocessedTest.get(x, y);
             float error = HyAB(refPixel, testPixel);
 
-            error = powf(error, gqc);
+            error = pbrt::math::pow(error, gqc);
 
             // Re-map error to the [0, 1] range. Values between 0 and pccmax are mapped to the range [0, gpt],
             // while the rest are mapped to the range (gpt, 1]
@@ -932,7 +933,7 @@ void image::computeFeatureDifference(image& refImage, image& testImage, const fl
             const float edgeDifference = std::abs(edgeValueRef - edgeValueTest);
             const float pointDifference = std::abs(pointValueRef - pointValueTest);
 
-            const float featureDifference = std::pow(normalizationFactor * std::max(edgeDifference, pointDifference), gqf);
+            const float featureDifference = pbrt::math::pow(normalizationFactor * std::max(edgeDifference, pointDifference), gqf);
 
             this->set(x, y, color3(featureDifference, 0.0f, 0.0f));
         }
@@ -978,7 +979,7 @@ void image::computeFLIPError(image& refImage, image& testImage, bool verbose)
         {
             const float cdiff = colorDifference.get(x, y).x;
             const float fdiff = featureDifference.get(x, y).x;
-            const float errorFLIP = std::pow(cdiff, 1.0f - fdiff);
+            const float errorFLIP = pbrt::math::pow(cdiff, 1.0f - fdiff);
             this->set(x, y, color3(errorFLIP, errorFLIP, errorFLIP));
         }
     }

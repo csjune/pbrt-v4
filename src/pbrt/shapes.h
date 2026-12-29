@@ -11,6 +11,7 @@
 #include <pbrt/interaction.h>
 #include <pbrt/ray.h>
 #include <pbrt/util/buffercache.h>
+#include <pbrt/util/cpumath.h>
 #include <pbrt/util/mesh.h>
 #include <pbrt/util/pstd.h>
 #include <pbrt/util/sampling.h>
@@ -123,8 +124,8 @@ class Sphere {
           radius(radius),
           zMin(Clamp(std::min(zMin, zMax), -radius, radius)),
           zMax(Clamp(std::max(zMin, zMax), -radius, radius)),
-          thetaZMin(std::acos(Clamp(std::min(zMin, zMax) / radius, -1, 1))),
-          thetaZMax(std::acos(Clamp(std::max(zMin, zMax) / radius, -1, 1))),
+          thetaZMin(math::acos(Clamp(std::min(zMin, zMax) / radius, -1, 1))),
+          thetaZMax(math::acos(Clamp(std::max(zMin, zMax) / radius, -1, 1))),
           phiMax(Radians(Clamp(phiMax, 0, 360))) {}
 
     PBRT_CPU_GPU
@@ -196,7 +197,7 @@ class Sphere {
 
         if (pHit.x == 0 && pHit.y == 0)
             pHit.x = 1e-5f * radius;
-        phi = std::atan2(pHit.y, pHit.x);
+        phi = math::atan2(pHit.y, pHit.x);
         if (phi < 0)
             phi += 2 * Pi;
 
@@ -215,7 +216,7 @@ class Sphere {
 
             if (pHit.x == 0 && pHit.y == 0)
                 pHit.x = 1e-5f * radius;
-            phi = std::atan2(pHit.y, pHit.x);
+            phi = math::atan2(pHit.y, pHit.x);
             if (phi < 0)
                 phi += 2 * Pi;
 
@@ -358,7 +359,7 @@ class Sphere {
         // Compute $(u,v)$ coordinates for sampled point on sphere
         Point3f pObj = (*objectFromRender)(p);
         Float theta = SafeACos(pObj.z / radius);
-        Float spherePhi = std::atan2(pObj.y, pObj.x);
+        Float spherePhi = math::atan2(pObj.y, pObj.x);
         if (spherePhi < 0)
             spherePhi += 2 * Pi;
         Point2f uv(spherePhi / phiMax, (theta - thetaZMin) / (thetaZMax - thetaZMin));
@@ -471,7 +472,7 @@ class Disk {
         if (!(dist2 <= Sqr(radius) && dist2 >= Sqr(innerRadius)))
             return {};
         // The center belongs to every angular sector, including signed zero.
-        Float phi = pHit.x == 0 && pHit.y == 0 ? 0 : std::atan2(pHit.y, pHit.x);
+        Float phi = pHit.x == 0 && pHit.y == 0 ? 0 : math::atan2(pHit.y, pHit.x);
         if (phi < 0)
             phi += 2 * Pi;
         if (!(phi <= phiMax))
@@ -531,7 +532,7 @@ class Disk {
         if (reverseOrientation)
             n *= -1;
         // Compute $(u,v)$ for sampled point on disk
-        Float phi = std::atan2(pd.y, pd.x);
+        Float phi = math::atan2(pd.y, pd.x);
         if (phi < 0)
             phi += 2 * Pi;
         Float radiusSample = std::sqrt(Sqr(pObj.x) + Sqr(pObj.y));
@@ -673,7 +674,7 @@ class Cylinder {
         pHit.x *= radius / hitRad;
         pHit.y *= radius / hitRad;
 
-        phi = std::atan2(pHit.y, pHit.x);
+        phi = math::atan2(pHit.y, pHit.x);
         if (phi < 0)
             phi += 2 * Pi;
 
@@ -691,7 +692,7 @@ class Cylinder {
             pHit.x *= radius / hitRad;
             pHit.y *= radius / hitRad;
 
-            phi = std::atan2(pHit.y, pHit.x);
+            phi = math::atan2(pHit.y, pHit.x);
             if (phi < 0)
                 phi += 2 * Pi;
 
@@ -752,7 +753,7 @@ class Cylinder {
         Float z = Lerp(u[0], zMin, zMax);
         Float phi = u[1] * phiMax;
         // Compute cylinder sample position _pi_ and normal _n_ from $z$ and $\phi$
-        Point3f pObj = Point3f(radius * std::cos(phi), radius * std::sin(phi), z);
+        Point3f pObj = Point3f(radius * math::cos(phi), radius * math::sin(phi), z);
         // Reproject _pObj_ to cylinder surface and compute _pObjError_
         Float hitRad = std::sqrt(Sqr(pObj.x) + Sqr(pObj.y));
         pObj.x *= radius / hitRad;
@@ -875,7 +876,7 @@ class Triangle {
         int exponent;
         Vector3f n = ScaledCross(p1 - p0, p2 - p0, &exponent);
         Float area = 0.5f * Length(n);
-        return exponent == 0 ? area : std::ldexp(area, exponent);
+        return exponent == 0 ? area : math::ldexp(area, exponent);
     }
 
     PBRT_CPU_GPU
@@ -1310,16 +1311,16 @@ PBRT_CPU_GPU inline pstd::optional<BilinearIntersection> IntersectBilinearPatch(
             if (!(maxDir > 0 && maxDir < Infinity && maxPos > 0 && maxPos < Infinity))
                 return {};
             int pe, de;
-            std::frexp(maxPos, &pe);
-            std::frexp(maxDir, &de);
-            Float ps = std::ldexp(Float(.5), pe), ds = std::ldexp(Float(.5), de);
+            math::frexp(maxPos, &pe);
+            math::frexp(maxDir, &de);
+            Float ps = math::ldexp(Float(.5), pe), ds = math::ldexp(Float(.5), de);
             Ray r(ray.o / ps, ray.d / ds);
             auto hit = IntersectBilinearPatch<false>(r, Infinity, p00 / ps, p10 / ps,
                                                       p01 / ps, p11 / ps);
             if (!hit)
                 return {};
             // Restore the original parameter before checking the open endpoint.
-            hit->t = std::ldexp(hit->t, pe - de);
+            hit->t = math::ldexp(hit->t, pe - de);
             if (!(hit->t > 0 && hit->t < tMax))
                 return {};
             return hit;

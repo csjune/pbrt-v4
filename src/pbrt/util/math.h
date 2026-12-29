@@ -8,6 +8,7 @@
 #include <pbrt/pbrt.h>
 
 #include <pbrt/util/check.h>
+#include <pbrt/util/cpumath.h>
 #include <pbrt/util/float.h>
 #include <pbrt/util/pstd.h>
 
@@ -255,7 +256,7 @@ PBRT_CPU_GPU inline T Mod(T a, T b) {
 
 template <>
 PBRT_CPU_GPU inline Float Mod(Float a, Float b) {
-    return std::fmod(a, b);
+    return math::fmod(a, b);
 }
 
 PBRT_CPU_GPU inline Float Radians(Float deg) {
@@ -340,33 +341,33 @@ PBRT_CPU_GPU inline constexpr Float EvaluatePolynomial(Float t, C c, Args... cRe
 PBRT_CPU_GPU inline Float SinXOverX(Float x) {
     if (1 - x * x == 1)
         return 1;
-    return std::sin(x) / x;
+    return math::sin(x) / x;
 }
 
 PBRT_CPU_GPU inline float SafeASin(float x) {
     DCHECK(x >= -1.0001 && x <= 1.0001);
-    return std::asin(Clamp(x, -1, 1));
+    return math::asin(Clamp(x, -1, 1));
 }
 PBRT_CPU_GPU inline float SafeACos(float x) {
     DCHECK(x >= -1.0001 && x <= 1.0001);
-    return std::acos(Clamp(x, -1, 1));
+    return math::acos(Clamp(x, -1, 1));
 }
 
 PBRT_CPU_GPU
 inline double SafeASin(double x) {
     DCHECK(x >= -1.0001 && x <= 1.0001);
-    return std::asin(Clamp(x, -1, 1));
+    return math::asin(Clamp(x, -1, 1));
 }
 
 PBRT_CPU_GPU
 inline double SafeACos(double x) {
     DCHECK(x >= -1.0001 && x <= 1.0001);
-    return std::acos(Clamp(x, -1, 1));
+    return math::acos(Clamp(x, -1, 1));
 }
 
 PBRT_CPU_GPU inline Float Log2(Float x) {
     const Float invLog2 = 1.442695040888963387004650940071;
-    return std::log(x) * invLog2;
+    return math::log(x) * invLog2;
 }
 
 PBRT_CPU_GPU inline int Log2Int(float v) {
@@ -446,37 +447,13 @@ PBRT_CPU_GPU inline int Log4Int(T v) {
     return Log2Int(v) / 2;
 }
 
-// https://stackoverflow.com/a/10792321
-PBRT_CPU_GPU inline float FastExp(float x) {
+// Keep the renderer precision through extinction and repeated scattering.
+// A binary32 polynomial here previously accumulated error in every cell.
+PBRT_CPU_GPU inline Float FastExp(Float x) {
 #ifdef PBRT_IS_GPU_CODE
     return __expf(x);
 #else
-    if (IsNaN(x))
-        return x;
-    // Compute $x'$ such that $\roman{e}^x = 2^{x'}$
-    float xp = x * 1.442695041f;
-    if (xp < -127.f)
-        return 0;
-    if (xp >= 128.f)
-        return Infinity;
-
-    // Find integer and fractional components of $x'$
-    float fxp = pstd::floor(xp), f = xp - fxp;
-    int i = (int)fxp;
-
-    // Evaluate polynomial approximation of $2^f$
-    float twoToF = EvaluatePolynomial(f, 1.f, 0.695556856f, 0.226173572f, 0.0781455737f);
-
-    // Scale $2^f$ by $2^i$ and return final result
-    int exponent = Exponent(twoToF) + i;
-    if (exponent < -126)
-        return 0;
-    if (exponent > 127)
-        return Infinity;
-    uint32_t bits = FloatToBits(twoToF);
-    bits &= 0b10000000011111111111111111111111u;
-    bits |= (exponent + 127) << 23;
-    return BitsToFloat(bits);
+    return math::exp(x);
 #endif
 }
 
@@ -489,16 +466,16 @@ PBRT_CPU_GPU inline Float GaussianIntegral(Float x0, Float x1, Float mu = 0,
                                            Float sigma = 1) {
     DCHECK_GT(sigma, 0);
     Float sigmaRoot2 = sigma * Float(1.414213562373095);
-    return 0.5f * (std::erf((mu - x0) / sigmaRoot2) - std::erf((mu - x1) / sigmaRoot2));
+    return 0.5f * (math::erf((mu - x0) / sigmaRoot2) - math::erf((mu - x1) / sigmaRoot2));
 }
 
 PBRT_CPU_GPU inline Float Logistic(Float x, Float s) {
     x = std::abs(x);
-    return std::exp(-x / s) / (s * Sqr(1 + std::exp(-x / s)));
+    return math::exp(-x / s) / (s * Sqr(1 + math::exp(-x / s)));
 }
 
 PBRT_CPU_GPU inline Float LogisticCDF(Float x, Float s) {
-    return 1 / (1 + std::exp(-x / s));
+    return 1 / (1 + math::exp(-x / s));
 }
 
 PBRT_CPU_GPU inline Float TrimmedLogistic(Float x, Float s, Float a, Float b) {
@@ -773,7 +750,7 @@ inline Float ErfInv(Float a) {
     double x = Clamp(a, -DoubleOneMinusEpsilon, DoubleOneMinusEpsilon);
     double ax = std::abs(x);
     double om = 1.0 - ax;
-    double w = -std::log(om * (1.0 + ax));
+    double w = -math::log(om * (1.0 + ax));
     double y;
     if (w < 5.0) {
         w -= 2.5;
@@ -800,20 +777,20 @@ inline Float ErfInv(Float a) {
         p = FMA(p, w, 2.83297682);
         y = p * ax;
     } else {
-        double t = -std::log(om);
-        y = std::sqrt(FMA(-0.5, std::log(Pi * t), t));
+        double t = -math::log(om);
+        y = std::sqrt(FMA(-0.5, math::log(Pi * t), t));
     }
     constexpr double sqrtPiOver2 = 0.88622692545275801365;
     for (int i = 0; i < 2; ++i) {
-        double err = (y >= 1.25) ? (std::erfc(y) - om) : (ax - std::erf(y));
-        double d = err * (sqrtPiOver2 * std::exp(y * y));
+        double err = (y >= 1.25) ? (math::erfc(y) - om) : (ax - math::erf(y));
+        double d = err * (sqrtPiOver2 * math::exp(y * y));
         y += d / FMA(-y, d, 1.0);
     }
     return std::copysign(y, x);
 #else
     // https://stackoverflow.com/a/49743348
     float p;
-    float t = std::log(std::max(FMA(a, -a, 1), std::numeric_limits<Float>::min()));
+    float t = math::log(std::max(FMA(a, -a, 1), std::numeric_limits<Float>::min()));
     CHECK(!IsNaN(t) && !IsInf(t));
     if (std::abs(t) > 6.125f) {          // maximum ulp error = 2.35793
         p = 3.03697567e-10f;             //  0x1.4deb44p-32
@@ -861,9 +838,9 @@ inline Float I0(Float x) {
 PBRT_CPU_GPU
 inline Float LogI0(Float x) {
     if (x > 12)
-        return x + 0.5f * (-std::log(2 * Pi) + std::log(1 / x) + 1 / (8 * x));
+        return x + 0.5f * (-math::log(2 * Pi) + math::log(1 / x) + 1 / (8 * x));
     else
-        return std::log(I0(x));
+        return math::log(I0(x));
 }
 
 // Interval Definition
@@ -1209,8 +1186,8 @@ PBRT_CPU_GPU inline Interval abs(Interval i) {
 }
 
 PBRT_CPU_GPU inline Interval ACos(Interval i) {
-    Float low = std::acos(std::min<Float>(1, i.UpperBound()));
-    Float high = std::acos(std::max<Float>(-1, i.LowerBound()));
+    Float low = math::acos(std::min<Float>(1, i.UpperBound()));
+    Float high = math::acos(std::max<Float>(-1, i.LowerBound()));
 
     return Interval(std::max<Float>(0, NextFloatDown(low)), NextFloatUp(high));
 }
@@ -1218,8 +1195,8 @@ PBRT_CPU_GPU inline Interval ACos(Interval i) {
 PBRT_CPU_GPU inline Interval Sin(Interval i) {
     CHECK_GE(i.LowerBound(), -1e-16);
     CHECK_LE(i.UpperBound(), 2.0001 * Pi);
-    Float low = std::sin(std::max<Float>(0, i.LowerBound()));
-    Float high = std::sin(i.UpperBound());
+    Float low = math::sin(std::max<Float>(0, i.LowerBound()));
+    Float high = math::sin(i.UpperBound());
     if (low > high)
         pstd::swap(low, high);
     low = std::max<Float>(-1, NextFloatDown(low));
@@ -1235,8 +1212,8 @@ PBRT_CPU_GPU inline Interval Sin(Interval i) {
 PBRT_CPU_GPU inline Interval Cos(Interval i) {
     CHECK_GE(i.LowerBound(), -1e-16);
     CHECK_LE(i.UpperBound(), 2.0001 * Pi);
-    Float low = std::cos(std::max<Float>(0, i.LowerBound()));
-    Float high = std::cos(i.UpperBound());
+    Float low = math::cos(std::max<Float>(0, i.LowerBound()));
+    Float high = math::cos(i.UpperBound());
     if (low > high)
         pstd::swap(low, high);
     low = std::max<Float>(-1, NextFloatDown(low));
@@ -1671,7 +1648,7 @@ PBRT_CPU_GPU inline bool BalanceLinearPart(SquareMatrix<3> *m, int row[3], int c
             if (value == 0)
                 continue;
             int e;
-            std::frexp(value, &e);
+            math::frexp(value, &e);
             exponent[i][j] = e - 1;
             col[j] = std::max(col[j], e - 1);
         }
@@ -1686,7 +1663,7 @@ PBRT_CPU_GPU inline bool BalanceLinearPart(SquareMatrix<3> *m, int row[3], int c
         if (row[i] == zero)
             row[i] = 0;
         for (int j = 0; j < 3; ++j)
-            (*m)[i][j] = std::ldexp((*m)[i][j], -row[i] - col[j]);
+            (*m)[i][j] = math::ldexp((*m)[i][j], -row[i] - col[j]);
     }
     return true;
 }
@@ -1704,7 +1681,7 @@ PBRT_CPU_GPU inline pstd::optional<SquareMatrix<4>> Inverse(const SquareMatrix<4
             SquareMatrix<4> result;
             for (int i = 0; i < 3; ++i) {
                 for (int j = 0; j < 3; ++j)
-                    result[i][j] = std::ldexp((*inverse)[i][j], -col[i] - row[j]);
+                    result[i][j] = math::ldexp((*inverse)[i][j], -col[i] - row[j]);
                 result[i][3] = -InnerProduct(result[i][0], m[0][3], result[i][1], m[1][3],
                                              result[i][2], m[2][3]);
             }

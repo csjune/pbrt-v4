@@ -11,6 +11,7 @@
 #include <pbrt/util/check.h>
 #include <pbrt/util/color.h>
 #include <pbrt/util/colorspace.h>
+#include <pbrt/util/cpumath.h>
 #include <pbrt/util/error.h>
 #include <pbrt/util/file.h>
 #include <pbrt/util/float.h>
@@ -292,7 +293,7 @@ PBRT_CPU_GPU HairBxDF::HairBxDF(Float h, Float eta, const SampledSpectrum &sigma
     s = SqrtPiOver8 * (0.265f * beta_n + 1.194f * Sqr(beta_n) + 5.372f * Pow<22>(beta_n));
     DCHECK(!IsNaN(s));
 
-    sin2kAlpha[0] = std::sin(Radians(alpha));
+    sin2kAlpha[0] = math::sin(Radians(alpha));
     cos2kAlpha[0] = SafeSqrt(1 - Sqr(sin2kAlpha[0]));
     for (int i = 1; i < pMax; ++i) {
         sin2kAlpha[i] = 2 * cos2kAlpha[i - 1] * sin2kAlpha[i - 1];
@@ -304,13 +305,13 @@ PBRT_CPU_GPU SampledSpectrum HairBxDF::f(Vector3f wo, Vector3f wi, TransportMode
     // Compute hair coordinate system terms related to _wo_
     Float sinTheta_o = wo.x;
     Float cosTheta_o = SafeSqrt(1 - Sqr(sinTheta_o));
-    Float phi_o = std::atan2(wo.z, wo.y);
+    Float phi_o = math::atan2(wo.z, wo.y);
     Float gamma_o = SafeASin(h);
 
     // Compute hair coordinate system terms related to _wi_
     Float sinTheta_i = wi.x;
     Float cosTheta_i = SafeSqrt(1 - Sqr(sinTheta_i));
-    Float phi_i = std::atan2(wi.z, wi.y);
+    Float phi_i = math::atan2(wi.z, wi.y);
 
     // Compute $\cos\,\thetat$ for refracted ray
     Float sinTheta_t = sinTheta_o / eta;
@@ -400,7 +401,7 @@ PBRT_CPU_GPU pstd::optional<BSDFSample> HairBxDF::Sample_f(Vector3f wo, Float uc
     // Compute hair coordinate system terms related to _wo_
     Float sinTheta_o = wo.x;
     Float cosTheta_o = SafeSqrt(1 - Sqr(sinTheta_o));
-    Float phi_o = std::atan2(wo.z, wo.y);
+    Float phi_o = math::atan2(wo.z, wo.y);
     Float gamma_o = SafeASin(h);
 
     // Determine which term $p$ to sample for hair scattering
@@ -429,10 +430,10 @@ PBRT_CPU_GPU pstd::optional<BSDFSample> HairBxDF::Sample_f(Vector3f wo, Float uc
     cosThetap_o = std::abs(cosThetap_o);
 
     // Sample $M_p$ to compute $\thetai$
-    Float cosTheta = 1 + v[p] * std::log(std::max<Float>(u[0], 1e-5) +
+    Float cosTheta = 1 + v[p] * math::log(std::max<Float>(u[0], 1e-5) +
                                          (1 - u[0]) * FastExp(-2 / v[p]));
     Float sinTheta = SafeSqrt(1 - Sqr(cosTheta));
-    Float cosPhi = std::cos(2 * Pi * u[1]);
+    Float cosPhi = math::cos(2 * Pi * u[1]);
     Float sinTheta_i = -cosTheta * sinThetap_o + sinTheta * cosPhi * cosThetap_o;
     Float cosTheta_i = SafeSqrt(1 - Sqr(sinTheta_i));
 
@@ -451,7 +452,7 @@ PBRT_CPU_GPU pstd::optional<BSDFSample> HairBxDF::Sample_f(Vector3f wo, Float uc
 
     // Compute _wi_ from sampled hair scattering angles
     Float phi_i = phi_o + dphi;
-    Vector3f wi(sinTheta_i, cosTheta_i * std::cos(phi_i), cosTheta_i * std::sin(phi_i));
+    Vector3f wi(sinTheta_i, cosTheta_i * math::cos(phi_i), cosTheta_i * math::sin(phi_i));
 
     // Compute PDF for sampled hair scattering direction _wi_
     Float pdf = 0;
@@ -496,13 +497,13 @@ PBRT_CPU_GPU Float HairBxDF::PDF(Vector3f wo, Vector3f wi, TransportMode mode,
     // Compute hair coordinate system terms related to _wo_
     Float sinTheta_o = wo.x;
     Float cosTheta_o = SafeSqrt(1 - Sqr(sinTheta_o));
-    Float phi_o = std::atan2(wo.z, wo.y);
+    Float phi_o = math::atan2(wo.z, wo.y);
     Float gamma_o = SafeASin(h);
 
     // Compute hair coordinate system terms related to _wi_
     Float sinTheta_i = wi.x;
     Float cosTheta_i = SafeSqrt(1 - Sqr(sinTheta_i));
-    Float phi_i = std::atan2(wi.z, wi.y);
+    Float phi_i = math::atan2(wi.z, wi.y);
 
     // Compute $\gammat$ for refracted ray
     Float etap = SafeSqrt(eta * eta - Sqr(sinTheta_o)) / cosTheta_o;
@@ -561,7 +562,7 @@ PBRT_CPU_GPU SampledSpectrum HairBxDF::SigmaAFromReflectance(const SampledSpectr
     SampledSpectrum sigma_a;
     for (int i = 0; i < NSpectrumSamples; ++i)
         sigma_a[i] =
-            Sqr(std::log(c[i]) / (5.969f - 0.215f * beta_n + 2.532f * Sqr(beta_n) -
+            Sqr(math::log(c[i]) / (5.969f - 0.215f * beta_n + 2.532f * Sqr(beta_n) -
                                   10.73f * Pow<3>(beta_n) + 5.574f * Pow<4>(beta_n) +
                                   0.245f * Pow<5>(beta_n)));
     return sigma_a;
@@ -1013,8 +1014,8 @@ PBRT_CPU_GPU SampledSpectrum MeasuredBxDF::f(Vector3f wo, Vector3f wi,
     wm = Normalize(wm);
 
     // Map $\wo$ and $\wm$ to the unit square $[0,\,1]^2$
-    Float theta_o = SphericalTheta(wo), phi_o = std::atan2(wo.y, wo.x);
-    Float theta_m = SphericalTheta(wm), phi_m = std::atan2(wm.y, wm.x);
+    Float theta_o = SphericalTheta(wo), phi_o = math::atan2(wo.y, wo.x);
+    Float theta_m = SphericalTheta(wm), phi_m = math::atan2(wm.y, wm.x);
     Point2f u_wo(theta2u(theta_o), phi2u(phi_o));
     Point2f u_wm(theta2u(theta_m), phi2u(brdf->isotropic ? (phi_m - phi_o) : phi_m));
     u_wm[1] = u_wm[1] - pstd::floor(u_wm[1]);
@@ -1046,7 +1047,7 @@ PBRT_CPU_GPU pstd::optional<BSDFSample> MeasuredBxDF::Sample_f(Vector3f wo, Floa
     }
 
     // Initialize parameters of conditional distribution
-    Float theta_o = SphericalTheta(wo), phi_o = std::atan2(wo.y, wo.x);
+    Float theta_o = SphericalTheta(wo), phi_o = math::atan2(wo.y, wo.x);
 
     // Warp sample using luminance distribution
     auto s = brdf->luminance.Sample(u, phi_o, theta_o);
@@ -1062,7 +1063,7 @@ PBRT_CPU_GPU pstd::optional<BSDFSample> MeasuredBxDF::Sample_f(Vector3f wo, Floa
     Float phi_m = u2phi(u_wm.y), theta_m = u2theta(u_wm.x);
     if (brdf->isotropic)
         phi_m += phi_o;
-    Float sinTheta_m = std::sin(theta_m), cosTheta_m = std::cos(theta_m);
+    Float sinTheta_m = math::sin(theta_m), cosTheta_m = math::cos(theta_m);
     Vector3f wm = SphericalDirection(sinTheta_m, cosTheta_m, phi_m);
     Vector3f wi = Reflect(wo, wm);
     if (wi.z <= 0)
@@ -1101,8 +1102,8 @@ PBRT_CPU_GPU Float MeasuredBxDF::PDF(Vector3f wo, Vector3f wi, TransportMode mod
     wm = Normalize(wm);
 
     /* Cartesian -> spherical coordinates */
-    Float theta_o = SphericalTheta(wo), phi_o = std::atan2(wo.y, wo.x);
-    Float theta_m = SphericalTheta(wm), phi_m = std::atan2(wm.y, wm.x);
+    Float theta_o = SphericalTheta(wo), phi_o = math::atan2(wo.y, wo.x);
+    Float theta_m = SphericalTheta(wm), phi_m = math::atan2(wm.y, wm.x);
 
     /* Spherical coordinates -> unit coordinate system */
     Point2f u_wm(theta2u(theta_m), phi2u(brdf->isotropic ? (phi_m - phi_o) : phi_m));

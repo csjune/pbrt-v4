@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <pbrt/filters.h>
+#include <pbrt/paramdict.h>
 #include <pbrt/pbrt.h>
 #include <pbrt/util/math.h>
 #include <pbrt/util/sampling.h>
@@ -32,6 +33,25 @@ TEST(Sinc, ZeroHandling) {
         x = NextFloatDown(x);
         prev = cur;
     }
+}
+
+TEST(Filter, MitchellPrecision) {
+    // Catmull-Rom has unit gain at the origin and an exact negative lobe at 1.5.
+    MitchellFilter interpolating({2, 2}, 0, .5f);
+    EXPECT_EQ(interpolating.Evaluate({0, 0}), 1);
+    EXPECT_EQ(interpolating.Evaluate({1.5f, 0}), -.0625f);
+
+    // Both construction paths should use B = C = 1/3 at the renderer precision.
+    constexpr Float third = Float(1) / 3;
+    MitchellFilter reference({2, 2}, third, third);
+    MitchellFilter defaults({2, 2});
+    Allocator alloc;
+    auto parsed = MitchellFilter::Create(ParameterDictionary(), nullptr, alloc);
+    for (Point2f p : {Point2f(0, 0), Point2f(.5f, 0), Point2f(1.5f, 0)}) {
+        EXPECT_EQ(defaults.Evaluate(p), reference.Evaluate(p));
+        EXPECT_EQ(parsed->Evaluate(p), reference.Evaluate(p));
+    }
+    alloc.delete_object(parsed);
 }
 
 TEST(Filter, ZeroPastRadius) {
