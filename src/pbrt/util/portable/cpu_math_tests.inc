@@ -77,6 +77,10 @@ TEST(CPUMath, WavelengthAndScattering) {
     EXPECT_EQ(tested_math::erfc(0x1p-3f), 0x1.b8287ap-1f);
     EXPECT_EQ(tested_math::sinh(0x1p-3), 0x1.00aaccd00d2f1p-3);
     EXPECT_EQ(tested_math::cosh(0x1p-3), 0x1.0200aac16db6fp+0);
+    EXPECT_EQ(tested_math::cosh(0x1.fffffffffffffp-27), 1.);
+    EXPECT_EQ(tested_math::cosh(0x1p-26), 0x1.0000000000001p+0);
+    EXPECT_EQ(tested_math::cosh(-0x1p-26), 0x1.0000000000001p+0);
+    EXPECT_EQ(tested_math::cosh(0x1.0000000000001p-26), 0x1.0000000000001p+0);
     EXPECT_EQ(tested_math::tanh(0x1p-3), 0x1.fd5992bc4b835p-4);
     EXPECT_EQ(tested_math::atanh(0x1p-3), 0x1.015891c9eaef7p-3);
     EXPECT_EQ(tested_math::erf(0x1p-3), 0x1.1f5e1a35c3b89p-3);
