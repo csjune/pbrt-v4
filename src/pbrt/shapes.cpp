@@ -169,7 +169,7 @@ PBRT_CPU_GPU pstd::optional<TriangleIntersection> IntersectTriangle(const Ray &r
                                                        Point3f p0, Point3f p1,
                                                        Point3f p2) {
     // Return no intersection if triangle is degenerate
-    if (LengthSquared(Cross(p2 - p0, p1 - p0)) == 0)
+    if (LengthSquared(CrossForDirection(p2 - p0, p1 - p0)) == 0)
         return {};
 
     // Transform triangle vertices to ray coordinate space
@@ -201,6 +201,40 @@ PBRT_CPU_GPU pstd::optional<TriangleIntersection> IntersectTriangle(const Ray &r
     p1t.y += Sy * p1t.z;
     p2t.x += Sx * p2t.z;
     p2t.y += Sy * p2t.z;
+
+    // An instance can compress just one transverse coordinate. A separate
+    // binary scale on each axis multiplies all three edge functions by
+    // the same positive factor. Leave z and the ray parameter unchanged.
+    for (int axis = 0; axis < 2; ++axis) {
+        Float m = std::max(std::abs(p0t[axis]),
+                           std::max(std::abs(p1t[axis]), std::abs(p2t[axis])));
+        if (m == 0 && d[axis] != 0 && IsFinite(d.z) && d.z != 0) {
+            // Translation can round three distinct coordinates to the same
+            // value before the shear cancels it. Recover the residuals only
+            // for a collapsed projection. A common binary scale on the ray
+            // keeps the determinant products in range.
+            int k = axis == 0 ? kx : ky, exponent;
+            Float dz = std::frexp(d.z, &exponent);
+            Float dx = std::ldexp(d[axis], -exponent);
+            auto project = [&](Point3f p) {
+                CompensatedFloat x = TwoSum(p[k], -ray.o[k]);
+                CompensatedFloat z = TwoSum(p[kz], -ray.o[kz]);
+                return (DifferenceOfProducts(x.v, dz, z.v, dx) +
+                        DifferenceOfProducts(x.err, dz, z.err, dx)) / dz;
+            };
+            p0t[axis] = project(p0);
+            p1t[axis] = project(p1);
+            p2t[axis] = project(p2);
+            m = std::max(std::abs(p0t[axis]),
+                         std::max(std::abs(p1t[axis]), std::abs(p2t[axis])));
+        }
+        Float scale = GeometryScale(m);
+        if (scale != 1) {
+            p0t[axis] /= scale;
+            p1t[axis] /= scale;
+            p2t[axis] /= scale;
+        }
+    }
 
     // Compute edge function coefficients _e0_, _e1_, and _e2_
     Float e0 = DifferenceOfProducts(p1t.x, p2t.y, p1t.y, p2t.x);
@@ -261,8 +295,15 @@ PBRT_CPU_GPU pstd::optional<TriangleIntersection> IntersectTriangle(const Ray &r
     Float maxE = MaxComponentValue(Abs(Vector3f(e0, e1, e2)));
     Float deltaT =
         3 * (gamma(3) * maxE * maxZt + deltaE * maxZt + deltaZ * maxE) * std::abs(invDet);
-    if (t <= deltaT)
-        return {};
+    if (!(t > deltaT)) {
+        // For tiny projected triangles the edge error bound can dwarf t.
+        // At a hit, t is a convex combination of the three vertex depths.
+        // If even the nearest is strictly positive after accounting for
+        // axial roundoff, the intersection is in front of the ray origin.
+        Float minZt = std::min(p0t.z, std::min(p1t.z, p2t.z));
+        if (!(t > 0 && minZt > deltaZ))
+            return {};
+    }
 
     // Return _TriangleIntersection_ for intersection
     return TriangleIntersection{b0, b1, b2, t};
@@ -302,7 +343,7 @@ PBRT_CPU_GPU DirectionCone Triangle::NormalBounds() const {
     const int *v = &mesh->vertexIndices[3 * triIndex];
     Point3f p0 = mesh->p[v[0]], p1 = mesh->p[v[1]], p2 = mesh->p[v[2]];
 
-    Normal3f n = Normalize(Normal3f(Cross(p1 - p0, p2 - p0)));
+    Normal3f n = Normalize(Normal3f(CrossForDirection(p1 - p0, p2 - p0)));
     // Ensure correct orientation of geometric normal for normal bounds
     if (mesh->n) {
         Normal3f ns(mesh->n[v[0]] + mesh->n[v[1]] + mesh->n[v[2]]);
@@ -572,10 +613,10 @@ bool Curve::IntersectRay(const Ray &r, Float tMax,
         CubicBezierControlPoints(pstd::span<const Point3f>(common->cpObj), uMin, uMax);
 
     // Project curve control points to plane perpendicular to ray
-    Vector3f dx = Cross(ray.d, cpObj[3] - cpObj[0]);
+    Vector3f dx = CrossForDirection(ray.d, cpObj[3] - cpObj[0]);
     if (LengthSquared(dx) == 0) {
         Vector3f dy;
-        CoordinateSystem(ray.d, &dx, &dy);
+        CoordinateSystem(NormalizeInteractionDirection(ray.d), &dx, &dy);
     }
     // A unit step can disappear when added to a distant origin. Only
     // directions use the inverse frame, so center the control points too.
@@ -653,6 +694,19 @@ bool Curve::RecursiveIntersect(const Ray &ray, Float tMax, pstd::span<const Poin
 
     } else {
         // Intersect ray with curve segment
+        // Scale the transverse plane together with the width. Keep the
+        // axial coordinate in object units for the original distance test.
+        pstd::array<Point3f, 4> scaled;
+        Float extent = std::max(common->width[0], common->width[1]);
+        for (int i = 0; i < 4; ++i)
+            extent = std::max(extent, std::max(std::abs(cp[i].x), std::abs(cp[i].y)));
+        Float planeScale = GeometryScale(extent);
+        if (planeScale != 1) {
+            for (int i = 0; i < 4; ++i)
+                scaled[i] = Point3f(cp[i].x / planeScale, cp[i].y / planeScale, cp[i].z);
+            cp = pstd::MakeConstSpan(scaled);
+        }
+
         // Test ray against segment endpoint boundaries
         // Test sample point against tangent perpendicular at curve start
         Float edge = (cp[1].y - cp[0].y) * -cp[0].y + cp[0].x * (cp[0].x - cp[1].x);
@@ -695,7 +749,8 @@ bool Curve::RecursiveIntersect(const Ray &ray, Float tMax, pstd::span<const Poin
             EvaluateCubicBezier(pstd::span<const Point3f>(cp), Clamp(w, 0, 1), &dpcdw);
         Float ptCurveDist2 = Sqr(pc.x) + Sqr(pc.y);
 
-        if (ptCurveDist2 > Sqr(hitWidth) * 0.25f)
+        Float planeWidth = hitWidth / planeScale;
+        if (ptCurveDist2 > Sqr(planeWidth) * 0.25f)
             return false;
         if (pc.z < 0 || pc.z > rayLength * tMax)
             return false;
@@ -712,20 +767,22 @@ bool Curve::RecursiveIntersect(const Ray &ray, Float tMax, pstd::span<const Poin
             // Compute $v$ coordinate of curve intersection point
             Float ptCurveDist = std::sqrt(ptCurveDist2);
             Float edgeFunc = dpcdw.x * -pc.y + pc.x * dpcdw.y;
-            Float v = (edgeFunc > 0) ? 0.5f + ptCurveDist / hitWidth
-                                     : 0.5f - ptCurveDist / hitWidth;
+            Float v = (edgeFunc > 0) ? 0.5f + ptCurveDist / planeWidth
+                                     : 0.5f - ptCurveDist / planeWidth;
 
             // Compute $\dpdu$ and $\dpdv$ for curve intersection
             Vector3f dpdu, dpdv;
             EvaluateCubicBezier(pstd::MakeConstSpan(common->cpObj), u, &dpdu);
             CHECK_NE(Vector3f(0, 0, 0), dpdu);
+            Vector3f tangent = ScaleForProducts(dpdu);
             if (common->type == CurveType::Ribbon)
-                dpdv = Normalize(Cross(nHit, dpdu)) * hitWidth;
+                dpdv = NormalizeInteractionDirection(Cross(nHit, tangent)) * hitWidth;
             else {
                 // Compute curve $\dpdv$ for flat and cylinder curves
-                Vector3f dpduPlane = objectFromRay.ApplyInverse(dpdu);
+                Vector3f dpduPlane = objectFromRay.ApplyInverse(tangent);
                 Vector3f dpdvPlane =
-                    Normalize(Vector3f(-dpduPlane.y, dpduPlane.x, 0)) * hitWidth;
+                    NormalizeInteractionDirection(Vector3f(-dpduPlane.y, dpduPlane.x, 0)) *
+                    hitWidth;
                 if (common->type == CurveType::Cylinder) {
                     // Rotate _dpdvPlane_ to give cylindrical appearance
                     Float theta = Lerp(v, -90, 90);

@@ -157,6 +157,92 @@ Triangle *GetRandomTriangle(std::function<Float()> value) {
     return triVec[0].CastOrNullptr<Triangle>();
 }
 
+TEST(Triangle, ScaledLightAreaAndPDF) {
+    // The cross product and its length are representable, but squaring
+    // the cross product can underflow or overflow.
+    int power = sizeof(Float) == 4 ? 40 : 280;
+    for (int e : {-power, power}) {
+        Float s = std::ldexp(Float(1), e);
+        Float area = 2 * s * s;
+        TriangleMesh mesh(Transform(), false, {0, 1, 2},
+                          {{-s, -s, 2}, {s, -s, 2}, {0, s, 2}},
+                          {}, {}, {}, {}, Allocator());
+        auto triangles = Triangle::CreateTriangles(&mesh, Allocator());
+        const Triangle *tri = triangles[0].Cast<Triangle>();
+        ASSERT_EQ(area, tri->Area()) << e;
+        EXPECT_EQ(1, tri->NormalBounds().w.z);
+        auto sample = tri->Sample(Point2f(.3f, .4f));
+        ASSERT_TRUE(sample.has_value());
+        EXPECT_EQ(1 / area, sample->pdf);
+        EXPECT_EQ(1 / area, tri->PDF(sample->intr));
+        EXPECT_EQ(1, sample->intr.n.z);
+        Ray ray(Point3f(0, 0, 0), Vector3f(0, 0, 1));
+        auto hit = tri->Intersect(ray, 3);
+        ASSERT_TRUE(hit.has_value());
+        EXPECT_EQ(2, hit->tHit);
+        EXPECT_EQ(1, hit->intr.n.z);
+        if (e < 0) {
+            ShapeSampleContext ctx(ray.o, Normal3f(), Normal3f(), 0);
+            EXPECT_EQ(4 / area, tri->PDF(ctx, ray.d));
+            auto direct = tri->Sample(ctx, Point2f(.3f, .4f));
+            ASSERT_TRUE(direct.has_value());
+            EXPECT_EQ(4 / area, direct->pdf);
+        }
+    }
+}
+
+TEST(Triangle, TinyObliqueTarget) {
+    // All inputs are exact. With the smaller widths the y coordinates
+    // round to the same number when the ray origin is subtracted.
+    int power = sizeof(Float) == 4 ? 22 : 51;
+    for (int extra : {0, 4, 32}) {
+        Float h = std::ldexp(Float(1), -power - extra);
+        Point3f a(-h, -h, 2), b(h, -h, 2), c(0, h, 2);
+        Ray ray(Point3f(0, -1, 0), Vector3f(0, 1, 2));
+        auto hit = IntersectTriangle(ray, 1, a, b, c);
+        ASSERT_TRUE(hit.has_value()) << extra;
+        EXPECT_EQ(1, hit->t);
+        EXPECT_EQ(.5f, hit->b2);
+        EXPECT_FALSE(IntersectTriangle(ray, NextFloatDown(Float(1)), a, b, c));
+        EXPECT_FALSE(IntersectTriangle(Ray(Point3f(h, -1, 0), ray.d), 1, a, b, c));
+        EXPECT_FALSE(IntersectTriangle(ray, 2, Point3f(-h, h, 2), Point3f(h, h, 2),
+                                      Point3f(0, 2 * h, 2)));
+    }
+}
+
+TEST(Triangle, TransverseShearBound) {
+    // Exercise both ordinary and exponent-scaled projections. An axial
+    // ray has no transverse shear even when the hit is many widths away.
+    int limit = sizeof(Float) == 4 ? 120 : 950;
+    int near = sizeof(Float) == 4 ? 20 : 48;
+    for (int power : {-limit, -near - 3, -near, 0, near, limit}) {
+        Float h = std::ldexp(Float(1), power);
+        for (int axis = 0; axis < 3; ++axis) {
+            int x = (axis + 1) % 3, y = (axis + 2) % 3;
+            auto point = [=](Float u, Float v, Float w) {
+                Point3f p;
+                p[x] = u;
+                p[y] = v;
+                p[axis] = w;
+                return p;
+            };
+            Point3f a = point(-h, -h, 2), b = point(h, -h, 2), c = point(0, h, 2);
+            Vector3f d(point(0, 0, 1));
+            Ray ray(Point3f(0, 0, 0), d);
+            auto hit = IntersectTriangle(ray, 2, a, b, c);
+            ASSERT_TRUE(hit.has_value()) << power << " axis " << axis;
+            EXPECT_EQ(2, hit->t);
+            EXPECT_EQ(.25f, hit->b0);
+            EXPECT_EQ(.25f, hit->b1);
+            EXPECT_EQ(.5f, hit->b2);
+            EXPECT_FALSE(IntersectTriangle(ray, NextFloatDown(Float(2)), a, b, c));
+            EXPECT_FALSE(IntersectTriangle(Ray(point(h, 0, 0), d), 3, a, b, c));
+            for (Vector3f out : {d, -d})
+                EXPECT_FALSE(IntersectTriangle(Ray(point(0, 0, 2), out), 3, a, b, c));
+        }
+    }
+}
+
 TEST(Triangle, Reintersect) {
     for (int i = 0; i < 1000; ++i) {
         RNG rng(i);

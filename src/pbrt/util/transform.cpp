@@ -148,6 +148,8 @@ PBRT_CPU_GPU bool Transform::SwapsHandedness() const {
                       m[1][0], m[1][1], m[1][2],
                       m[2][0], m[2][1], m[2][2]);
     // clang-format on
+    int row[3], col[3];
+    BalanceLinearPart(&s, row, col);
     return Determinant(s) < 0;
 }
 

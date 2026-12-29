@@ -864,7 +864,10 @@ class Triangle {
         const int *v = &mesh->vertexIndices[3 * triIndex];
         Point3f p0 = mesh->p[v[0]], p1 = mesh->p[v[1]], p2 = mesh->p[v[2]];
 
-        return 0.5f * Length(Cross(p1 - p0, p2 - p0));
+        int exponent;
+        Vector3f n = ScaledCross(p1 - p0, p2 - p0, &exponent);
+        Float area = 0.5f * Length(n);
+        return exponent == 0 ? area : std::ldexp(area, exponent);
     }
 
     PBRT_CPU_GPU
@@ -917,8 +920,8 @@ class Triangle {
             dpdv = DifferenceOfProducts(duv02[0], dp12, duv12[0], dp02) * invdet;
         }
         // Handle degenerate triangle $(u,v)$ parameterization or partial derivatives
-        if (degenerateUV || LengthSquared(Cross(dpdu, dpdv)) == 0) {
-            Vector3f ng = Cross(p2 - p0, p1 - p0);
+        if (degenerateUV || LengthSquared(CrossForDirection(dpdu, dpdv)) == 0) {
+            Vector3f ng = CrossForDirection(p2 - p0, p1 - p0);
             if (LengthSquared(ng) == 0) {
                 ng = Vector3f(Cross(Vector3<double>(p2 - p0), Vector3<double>(p1 - p0)));
                 CHECK_NE(LengthSquared(ng), 0);
@@ -941,7 +944,8 @@ class Triangle {
         isect.faceIndex = mesh->faceIndices ? mesh->faceIndices[triIndex] : 0;
         // Set final surface normal and shading geometry for triangle
         // Override surface normal in _isect_ for triangle
-        isect.n = isect.shading.n = Normal3f(Normalize(Cross(dp02, dp12)));
+        isect.n = isect.shading.n =
+            Normal3f(NormalizeInteractionDirection(CrossForDirection(dp02, dp12)));
         if (mesh->reverseOrientation ^ mesh->transformSwapsHandedness)
             isect.n = isect.shading.n = -isect.n;
 
@@ -1029,7 +1033,7 @@ class Triangle {
         Point3f p = b[0] * p0 + b[1] * p1 + b[2] * p2;
 
         // Compute surface normal for sampled point on triangle
-        Normal3f n = Normalize(Normal3f(Cross(p1 - p0, p2 - p0)));
+        Normal3f n = Normalize(Normal3f(CrossForDirection(p1 - p0, p2 - p0)));
         if (mesh->n) {
             Normal3f ns(b[0] * mesh->n[v[0]] + b[1] * mesh->n[v[1]] +
                         (1 - b[0] - b[1]) * mesh->n[v[2]]);
@@ -1116,7 +1120,7 @@ class Triangle {
         // Return _ShapeSample_ for solid angle sampled point on triangle
         Point3f p = b[0] * p0 + b[1] * p1 + b[2] * p2;
         // Compute surface normal for sampled point on triangle
-        Normal3f n = Normalize(Normal3f(Cross(p1 - p0, p2 - p0)));
+        Normal3f n = Normalize(Normal3f(CrossForDirection(p1 - p0, p2 - p0)));
         if (mesh->n) {
             Normal3f ns(b[0] * mesh->n[v[0]] + b[1] * mesh->n[v[1]] +
                         (1 - b[0] - b[1]) * mesh->n[v[2]]);

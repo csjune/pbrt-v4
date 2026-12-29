@@ -1087,6 +1087,26 @@ TEST(VolPath, TransparentAreaLightMIS) {
     }
 }
 
+TEST(BVHAggregate, InitialTriangleEndpoint) {
+    TriangleMesh mesh(Transform(), false, {0, 1, 2},
+                      {{-1, -1, 4}, {1, -1, 4}, {0, 1, 4}}, {}, {}, {}, {}, Allocator());
+    auto triangles = Triangle::CreateTriangles(&mesh, Allocator());
+    SimplePrimitive face(triangles[0], nullptr);
+    BVHAggregate bvh({&face}, 1);
+    KdTreeAggregate tree({&face});
+    for (Vector3f d : {Vector3f(0, 0, 1), Vector3f(.25f, .5f, 1)}) {
+        Ray ray(Point3f(-4 * d.x, -4 * d.y, 0), d);
+        for (Float limit : {NextFloatDown(Float(4)), Float(4), NextFloatUp(Float(4))}) {
+            bool expected = limit >= 4;
+            ASSERT_EQ(expected, face.IntersectP(ray, limit));
+            EXPECT_EQ(expected, tree.IntersectP(ray, limit));
+            EXPECT_EQ(expected, tree.Intersect(ray, limit).has_value());
+            EXPECT_EQ(expected, bvh.IntersectP(ray, limit));
+            EXPECT_EQ(expected, bvh.Intersect(ray, limit).has_value());
+        }
+    }
+}
+
 TEST(KdTreeAggregate, CrossingAndParallelSplitPlane) {
     // The wide triangle forces the root split at x=0. Only the narrow
     // triangle can intersect at y=2. Mirror the scene to test both children.

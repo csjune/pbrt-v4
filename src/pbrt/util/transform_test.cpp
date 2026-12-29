@@ -165,3 +165,78 @@ TEST(Transform, InteractionDirectionsAtExtremeScales) {
     Interaction angled(Point3fi(), si.n, Point2f(), Vector3f(small, -small, 0), 0);
     EXPECT_TRUE(angled.wo == Normalize(Vector3f(1, -1, 0)));
 }
+
+TEST(Transform, ExtremeRayOriginOffset) {
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    const Float large = 0x1p560;
+#else
+    const Float large = 0x1p80f;
+#endif
+    for (int a = 0; a < 3; ++a) {
+        Point3f o(0, 0, 0);
+        Vector3f d(0, 0, 0), scale(1, 1, 1);
+        o[a] = 4;
+        d[a] = -4;
+        scale[a] = large;
+        Transform tr = Scale(scale.x, scale.y, scale.z);
+        for (bool inverse : {false, true}) {
+            Float limit = 1;
+            Ray r(o, d);
+            Ray shifted = inverse ? tr.ApplyInverse(r, &limit) : tr(r, &limit);
+            EXPECT_GT(limit, 0);
+            EXPECT_LT(limit, 1);
+            EXPECT_GT(shifted.o[a], 0);
+            EXPECT_LT(shifted.o[a], -shifted.d[a]);
+            EXPECT_NEAR(shifted.o[a] / -shifted.d[a], limit, 4 * MachineEpsilon);
+        }
+    }
+    // Only the numerator overflows here.
+    Vector3f d(std::sqrt(large), 0, 0);
+    EXPECT_EQ(TransformedRayOffset(d, Vector3f(large * std::sqrt(large), 0, 0)), large);
+}
+
+TEST(Transform, ReconstructExtremeAffine) {
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    const Float large = 0x1p560;
+#else
+    const Float large = 0x1p80f;
+#endif
+    Transform mix(SquareMatrix<4>(1, 1, 0, 0, 1, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1));
+    Transform offset = Translate(Vector3f(3, -2, 4));
+    for (Float s : {large, 1 / large}) {
+        Transform unequal = Scale(s, 1 / s, 1 / s);
+        for (const Transform &t :
+             {Scale(s, s, s), Scale(-s, s, s), unequal, unequal * mix, mix * unequal}) {
+            Transform original = offset * t;
+            Transform rebuilt(original.GetMatrix());
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 4; ++j)
+                    EXPECT_EQ(original.GetInverseMatrix()[i][j], rebuilt.GetInverseMatrix()[i][j])
+                        << "row " << i << " column " << j;
+        }
+        EXPECT_TRUE(Scale(-s, s, s).SwapsHandedness());
+        EXPECT_FALSE(Scale(s, s, s).SwapsHandedness());
+        SquareMatrix<4> singular = Scale(s, s, s).GetMatrix();
+        singular[1][1] = 0;
+        EXPECT_FALSE(Inverse(singular).has_value());
+    }
+}
+
+TEST(Transform, DirectionCrossAtExtremeScales) {
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    const Float large = 0x1p560;
+#else
+    const Float large = 0x1p80f;
+#endif
+    Float q = 1 / large, r = std::sqrt(large);
+    auto check = [](Vector3f a, Vector3f b, Vector3f expected) {
+        EXPECT_TRUE(NormalizeInteractionDirection(CrossForDirection(a, b)) ==
+                    NormalizeInteractionDirection(expected));
+    };
+    check({large, large, q}, {large, large, 2 * q}, {1, -1, 0});
+    check({r, r, 0}, {q / r, 0, q / r}, {1, -1, -1});
+    check({large, large, q}, {large, large, q}, {0, 0, 0});
+    check({0, 0, 0}, {large, q, 0}, {0, 0, 0});
+    check({0x1p-20f, 0x1p-20f, 0x1p-20f},
+          {0, std::numeric_limits<Float>::denorm_min(), 0}, {-1, 0, 1});
+}

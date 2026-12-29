@@ -337,6 +337,10 @@ BVHBuildNode *BVHAggregate::buildRecursive(ThreadLocal<Allocator> &threadAllocat
                                 return b <= minCostSplitBucket;
                             });
                         mid = midIter - bvhPrimitives.begin();
+                        // All SAH costs may overflow even for finite geometry.
+                        // Recursing on an empty and an unchanged span never ends.
+                        if (mid == 0 || mid == bvhPrimitives.size())
+                            mid = bvhPrimitives.size() / 2;
                     } else {
                         // Create leaf _BVHBuildNode_
                         int firstPrimOffset =
@@ -537,11 +541,14 @@ pstd::optional<ShapeIntersection> BVHAggregate::Intersect(const Ray &ray,
     int toVisitOffset = 0, currentNodeIndex = 0;
     int nodesToVisit[64];
     int nodesVisited = 0;
+    // A triangle can accept t == tMax. Make the initial open box test
+    // inclusive, leaving the primitive limit and closest-hit ties intact.
+    Float boundsLimit = NextFloatUp(tMax);
     while (true) {
         ++nodesVisited;
         const LinearBVHNode *node = &nodes[currentNodeIndex];
         // Check ray against BVH node
-        if (node->bounds.IntersectP(ray.o, ray.d, tMax, invDir, dirIsNeg)) {
+        if (node->bounds.IntersectP(ray.o, ray.d, boundsLimit, invDir, dirIsNeg)) {
             if (node->nPrimitives > 0) {
                 // Intersect ray with primitives in leaf BVH node
                 for (int i = 0; i < node->nPrimitives; ++i) {
@@ -551,6 +558,7 @@ pstd::optional<ShapeIntersection> BVHAggregate::Intersect(const Ray &ray,
                     if (primSi) {
                         si = primSi;
                         tMax = si->tHit;
+                        boundsLimit = tMax;
                     }
                 }
                 if (toVisitOffset == 0)
@@ -588,10 +596,12 @@ bool BVHAggregate::IntersectP(const Ray &ray, Float tMax) const {
     int toVisitOffset = 0, currentNodeIndex = 0;
     int nodesVisited = 0;
 
+    // Let the primitive decide if an endpoint hit occludes the segment.
+    const Float boundsLimit = NextFloatUp(tMax);
     while (true) {
         ++nodesVisited;
         const LinearBVHNode *node = &nodes[currentNodeIndex];
-        if (node->bounds.IntersectP(ray.o, ray.d, tMax, invDir, dirIsNeg)) {
+        if (node->bounds.IntersectP(ray.o, ray.d, boundsLimit, invDir, dirIsNeg)) {
             // Process BVH node _node_ for traversal
             if (node->nPrimitives > 0) {
                 for (int i = 0; i < node->nPrimitives; ++i) {
@@ -714,8 +724,8 @@ BVHBuildNode *BVHAggregate::buildUpperSAH(Allocator alloc,
             return b <= minCostSplitBucket;
         });
     int mid = pmid - &treeletRoots[0];
-    CHECK_GT(mid, start);
-    CHECK_LT(mid, end);
+    if (mid == start || mid == end || IsInf(minCost) || IsNaN(minCost))
+        mid = start + (end - start) / 2;
     node->InitInterior(dim,
                        this->buildUpperSAH(alloc, treeletRoots, start, mid, totalNodes),
                        this->buildUpperSAH(alloc, treeletRoots, mid, end, totalNodes));
