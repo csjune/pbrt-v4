@@ -244,30 +244,38 @@ class Sphere {
         Float theta = SafeACos(cosTheta);
         Float v = (theta - thetaZMin) / (thetaZMax - thetaZMin);
         // Compute sphere $\dpdu$ and $\dpdv$
-        Float zRadius = std::sqrt(Sqr(pHit.x) + Sqr(pHit.y));
-        Float cosPhi = pHit.x / zRadius, sinPhi = pHit.y / zRadius;
+        // The small offset at a pole can underflow when squared.
+        Vector3f radial = NormalizeInteractionDirection(Vector3f(pHit.x, pHit.y, 0));
+        Float cosPhi = radial.x, sinPhi = radial.y;
         Vector3f dpdu(-phiMax * pHit.y, phiMax * pHit.x, 0);
         Float sinTheta = SafeSqrt(1 - Sqr(cosTheta));
         Vector3f dpdv = (thetaZMax - thetaZMin) *
                         Vector3f(pHit.z * cosPhi, pHit.z * sinPhi, -radius * sinTheta);
 
         // Compute sphere $\dndu$ and $\dndv$
-        Vector3f d2Pduu = -phiMax * phiMax * Vector3f(pHit.x, pHit.y, 0);
-        Vector3f d2Pduv =
-            (thetaZMax - thetaZMin) * pHit.z * phiMax * Vector3f(-sinPhi, cosPhi, 0.);
-        Vector3f d2Pdvv = -Sqr(thetaZMax - thetaZMin) * Vector3f(pHit.x, pHit.y, pHit.z);
-        // Compute coefficients for fundamental forms
         Float E = Dot(dpdu, dpdu), F = Dot(dpdu, dpdv), G = Dot(dpdv, dpdv);
-        Vector3f n = Normalize(Cross(dpdu, dpdv));
-        Float e = Dot(n, d2Pduu), f = Dot(n, d2Pduv), g = Dot(n, d2Pdvv);
-
-        // Compute $\dndu$ and $\dndv$ from fundamental form coefficients
         Float EGF2 = DifferenceOfProducts(E, G, F, F);
-        Float invEGF2 = (EGF2 == 0) ? Float(0) : 1 / EGF2;
-        Normal3f dndu =
-            Normal3f((f * F - e * G) * invEGF2 * dpdu + (e * F - f * E) * invEGF2 * dpdv);
-        Normal3f dndv =
-            Normal3f((g * F - f * G) * invEGF2 * dpdu + (f * F - g * E) * invEGF2 * dpdv);
+        Normal3f dndu, dndv;
+        // The determinant scales as radius^4. Keep the usual rounding when
+        // both it and its reciprocal are in the normal floating-point range.
+        constexpr Float minNormal = std::numeric_limits<Float>::min();
+        if (EGF2 >= minNormal && EGF2 <= 1 / minNormal) {
+            Vector3f d2Pduu = -phiMax * phiMax * Vector3f(pHit.x, pHit.y, 0);
+            Vector3f d2Pduv = (thetaZMax - thetaZMin) * pHit.z * phiMax *
+                              Vector3f(-sinPhi, cosPhi, 0.);
+            Vector3f d2Pdvv = -Sqr(thetaZMax - thetaZMin) * Vector3f(pHit);
+            Vector3f n = NormalizeInteractionDirection(Cross(dpdu, dpdv));
+            Float e = Dot(n, d2Pduu), f = Dot(n, d2Pduv), g = Dot(n, d2Pdvv);
+            Float invEGF2 = 1 / EGF2;
+            dndu = Normal3f((f * F - e * G) * invEGF2 * dpdu +
+                            (e * F - f * E) * invEGF2 * dpdv);
+            dndv = Normal3f((g * F - f * G) * invEGF2 * dpdu +
+                            (f * F - g * E) * invEGF2 * dpdv);
+        } else {
+            // In object space the outward unit normal is p / radius.
+            dndu = Normal3f(dpdu / radius);
+            dndv = Normal3f(dpdv / radius);
+        }
 
         // Compute error bounds for sphere intersection
         Vector3f pError = gamma(5) * Abs((Vector3f)pHit);
@@ -1288,8 +1296,36 @@ struct BilinearIntersection {
 };
 
 // Bilinear Patch Inline Functions
+template <bool allowScaling = true>
 PBRT_CPU_GPU inline pstd::optional<BilinearIntersection> IntersectBilinearPatch(
     const Ray &ray, Float tMax, Point3f p00, Point3f p10, Point3f p01, Point3f p11) {
+    // The discriminant squares a triple product. Leave room for six
+    // factors plus sums, and scale only extreme inputs by powers of two.
+    if constexpr (allowScaling) {
+        constexpr Float limit = sizeof(Float) == 4 ? 0x1p18f : 0x1p150;
+        Float maxDir = MaxComponentValue(Abs(ray.d));
+        Float maxPos = MaxComponentValue(
+            Max(Abs(ray.o), Max(Max(Abs(p00), Abs(p10)), Max(Abs(p01), Abs(p11)))));
+        if (std::max(maxDir, maxPos) > limit || std::min(maxDir, maxPos) < 1 / limit) {
+            if (!(maxDir > 0 && maxDir < Infinity && maxPos > 0 && maxPos < Infinity))
+                return {};
+            int pe, de;
+            std::frexp(maxPos, &pe);
+            std::frexp(maxDir, &de);
+            Float ps = std::ldexp(Float(.5), pe), ds = std::ldexp(Float(.5), de);
+            Ray r(ray.o / ps, ray.d / ds);
+            auto hit = IntersectBilinearPatch<false>(r, Infinity, p00 / ps, p10 / ps,
+                                                      p01 / ps, p11 / ps);
+            if (!hit)
+                return {};
+            // Restore the original parameter before checking the open endpoint.
+            hit->t = std::ldexp(hit->t, pe - de);
+            if (!(hit->t > 0 && hit->t < tMax))
+                return {};
+            return hit;
+        }
+    }
+
     // Find quadratic coefficients for distance from ray to $u$ iso-lines
     Float a = Dot(Cross(p10 - p00, p01 - p11), ray.d);
     Float c = Dot(Cross(p00 - ray.o, ray.d), p01 - p00);
@@ -1300,60 +1336,59 @@ PBRT_CPU_GPU inline pstd::optional<BilinearIntersection> IntersectBilinearPatch(
     if (!Quadratic(a, b, c, &u1, &u2))
         return {};
 
-    // Find epsilon _eps_ to ensure that candidate $t$ is greater than zero
-    Float eps =
-        gamma(30) * (MaxComponentValue(Abs(ray.o)) + MaxComponentValue(Abs(ray.d)) +
-                     MaxComponentValue(Abs(p00)) + MaxComponentValue(Abs(p10)) +
-                     MaxComponentValue(Abs(p01)) + MaxComponentValue(Abs(p11)));
-
-    // Compute $v$ and $t$ for the first $u$ intersection
-    Float t = tMax, u, v;
-    if (0 <= u1 && u1 <= 1) {
-        // Precompute common terms for $v$ and $t$ computation
-        Point3f uo = Lerp(u1, p00, p10);
-        Vector3f ud = Lerp(u1, p01, p11) - uo;
+    // Check both roots independently. A rejected self-hit need not be
+    // the only intersection with a curved patch.
+    Float t = tMax, u = 0, v = 0;
+    for (int root = 0; root < (u1 == u2 ? 1 : 2); ++root) {
+        Float uCandidate = root == 0 ? u1 : u2;
+        if (!(0 <= uCandidate && uCandidate <= 1))
+            continue;
+        Point3f uo = Lerp(uCandidate, p00, p10);
+        Vector3f ud = Lerp(uCandidate, p01, p11) - uo;
         Vector3f deltao = uo - ray.o;
         Vector3f perp = Cross(ray.d, ud);
         Float p2 = LengthSquared(perp);
+        if (!(p2 > 0))
+            continue;
 
-        // Compute matrix determinants for $v$ and $t$ numerators
-        Float v1 =
-            Determinant(SquareMatrix<3>(deltao.x, ray.d.x, perp.x, deltao.y, ray.d.y,
-                                        perp.y, deltao.z, ray.d.z, perp.z));
-        Float t1 = Determinant(SquareMatrix<3>(deltao.x, ud.x, perp.x, deltao.y, ud.y,
-                                               perp.y, deltao.z, ud.z, perp.z));
+        // Keep the compensated determinant order for both roots.
+        Float vNum = Determinant(SquareMatrix<3>(deltao.x, ray.d.x, perp.x, deltao.y,
+                                                 ray.d.y, perp.y, deltao.z, ray.d.z,
+                                                 perp.z));
+        if (!(0 <= vNum && vNum <= p2))
+            continue;
+        Float tNum = Determinant(SquareMatrix<3>(deltao.x, ud.x, perp.x, deltao.y,
+                                                 ud.y, perp.y, deltao.z, ud.z, perp.z));
+        Float tCandidate = tNum / p2;
+        if (!(tCandidate > 0 && tCandidate < t))
+            continue;
 
-        // Set _u_, _v_, and _t_ if intersection is valid
-        if (t1 > p2 * eps && 0 <= v1 && v1 <= p2) {
-            u = u1;
-            v = v1 / p2;
-            t = t1 / p2;
+        // Compare distances in scene units, independent of ray parameterization.
+        Float extent = MaxComponentValue(Abs(ray.o)) + MaxComponentValue(Abs(p00)) +
+                       MaxComponentValue(Abs(p10)) + MaxComponentValue(Abs(p01)) +
+                       MaxComponentValue(Abs(p11));
+        Float error = gamma(30) * extent;
+        Float distance = tCandidate * MaxComponentValue(Abs(ray.d));
+        if (!(distance > error))
+            continue;
+
+        // Cancellation near the origin can give a spurious positive t.
+        // Reject rays moving away from the tangent plane unless the sign
+        // is unreliable at grazing incidence.
+        Float vCandidate = vNum / p2;
+        if (distance * distance <= error * extent) {
+            Vector3f du = Lerp(vCandidate, p10 - p00, p11 - p01);
+            Vector3f n = Cross(du, ud);
+            Float nd = Dot(n, ray.d);
+            if (nd * Dot(n, deltao + vCandidate * ud) < 0 &&
+                Sqr(nd) > gamma(30) * LengthSquared(n) * LengthSquared(ray.d))
+                continue;
         }
+        t = tCandidate;
+        u = uCandidate;
+        v = vCandidate;
     }
-
-    // Compute $v$ and $t$ for the second $u$ intersection
-    if (0 <= u2 && u2 <= 1 && u2 != u1) {
-        Point3f uo = Lerp(u2, p00, p10);
-        Vector3f ud = Lerp(u2, p01, p11) - uo;
-        Vector3f deltao = uo - ray.o;
-        Vector3f perp = Cross(ray.d, ud);
-        Float p2 = LengthSquared(perp);
-        Float v2 =
-            Determinant(SquareMatrix<3>(deltao.x, ray.d.x, perp.x, deltao.y, ray.d.y,
-                                        perp.y, deltao.z, ray.d.z, perp.z));
-        Float t2 = Determinant(SquareMatrix<3>(deltao.x, ud.x, perp.x, deltao.y, ud.y,
-                                               perp.y, deltao.z, ud.z, perp.z));
-        t2 /= p2;
-        if (0 <= v2 && v2 <= p2 && t > t2 && t2 > eps) {
-            t = t2;
-            u = u2;
-            v = v2 / p2;
-        }
-    }
-
-    // TODO: reject hits with sufficiently small t that we're not sure.
-    // Check intersection $t$ against _tMax_ and possibly return intersection
-    if (t >= tMax)
+    if (!(t < tMax))
         return {};
     return BilinearIntersection{{u, v}, t};
 }
