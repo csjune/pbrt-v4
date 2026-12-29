@@ -425,6 +425,25 @@ Image::Image(PixelFormat format, Point2i resolution,
     initAlphaChannel();
 }
 
+bool Image::HasNonOpaqueAlpha() const {
+    if (alphaChannel < 0)
+        return false;
+    int nc = NChannels();
+    // Decide once for the source, before resampling or reducing the pyramid.
+    size_t count = size_t(resolution.x) * resolution.y * nc;
+    auto hasTransparency = [&](const auto &pixels, Float opaque) {
+        for (size_t i = alphaChannel; i < count; i += nc)
+            if (Float(pixels[i]) != opaque)
+                return true;
+        return false;
+    };
+    if (format == PixelFormat::U256)
+        return hasTransparency(p8, 255);
+    if (format == PixelFormat::Half)
+        return hasTransparency(p16, 1);
+    return hasTransparency(p32, 1);
+}
+
 ImageChannelDesc Image::GetChannelDesc(
     pstd::span<const std::string> requestedChannels) const {
     ImageChannelDesc desc;
@@ -927,17 +946,18 @@ Image Image::JointBilateralFilter(const ImageChannelDesc &toFilterDesc, int half
 // ImageIO Local Declarations
 static ImageAndMetadata ReadEXR(const std::string &name, Allocator alloc);
 static ImageAndMetadata ReadPNG(const std::string &name, Allocator alloc,
-                                ColorEncoding encoding);
+                                ColorEncoding encoding, bool *sourceAlpha);
 static ImageAndMetadata ReadPFM(const std::string &filename, Allocator alloc);
 static ImageAndMetadata ReadHDR(const std::string &filename, Allocator alloc);
 static ImageAndMetadata ReadQOI(const std::string &filename, Allocator alloc);
 
 // ImageIO Function Definitions
-ImageAndMetadata Image::Read(std::string name, Allocator alloc, ColorEncoding encoding) {
+static ImageAndMetadata ReadImage(const std::string &name, Allocator alloc,
+                                  ColorEncoding encoding, bool *sourceAlpha) {
     if (HasExtension(name, "exr"))
         return ReadEXR(name, alloc);
     else if (HasExtension(name, "png"))
-        return ReadPNG(name, alloc, encoding);
+        return ReadPNG(name, alloc, encoding, sourceAlpha);
     else if (HasExtension(name, "pfm"))
         return ReadPFM(name, alloc);
     else if (HasExtension(name, "hdr"))
@@ -957,6 +977,8 @@ ImageAndMetadata Image::Read(std::string name, Allocator alloc, ColorEncoding en
                     ImageMetadata()};
             case 2: {
                 Image image(std::move(pixels), {x, y}, {"Y", "A"}, ColorEncoding::sRGB);
+                if (sourceAlpha)
+                    return ImageAndMetadata{std::move(image), ImageMetadata()};
                 return ImageAndMetadata{image.SelectChannels(image.GetChannelDesc({"Y"})),
                                         ImageMetadata()};
             }
@@ -967,6 +989,8 @@ ImageAndMetadata Image::Read(std::string name, Allocator alloc, ColorEncoding en
             case 4: {
                 Image image(std::move(pixels), {x, y}, {"R", "G", "B", "A"},
                             ColorEncoding::sRGB);
+                if (sourceAlpha)
+                    return ImageAndMetadata{std::move(image), ImageMetadata()};
                 return ImageAndMetadata{
                     image.SelectChannels(image.GetChannelDesc({"R", "G", "B"})),
                     ImageMetadata()};
@@ -977,6 +1001,34 @@ ImageAndMetadata Image::Read(std::string name, Allocator alloc, ColorEncoding en
         } else
             ErrorExit("%s: no support for reading images with this extension", name);
     }
+}
+
+ImageAndMetadata Image::Read(std::string name, Allocator alloc, ColorEncoding encoding) {
+    return ReadImage(name, alloc, encoding, nullptr);
+}
+
+ImageAndMetadata Image::ReadTexture(const std::string &filename, Allocator alloc,
+                                    ColorEncoding encoding) {
+    bool sourceAlpha = false;
+    ImageAndMetadata result = ReadImage(filename, alloc, encoding, &sourceAlpha);
+    Image &image = result.image;
+    if (image.NChannels() == 1)
+        return result;
+
+    // Choose once for the entire source. Neither the footprint nor rounding
+    // a nearly opaque PNG sample to half precision should change the channel.
+    bool alpha = sourceAlpha || image.HasNonOpaqueAlpha();
+    ImageChannelDesc desc = image.GetChannelDesc({"R", "G", "B"});
+    if (desc) {
+        if (alpha)
+            desc = image.GetChannelDesc({"R", "G", "B", "A"});
+    } else if (image.GetChannelDesc({"Y", "A"})) {
+        desc = alpha ? image.GetChannelDesc({"Y", "A"}) : image.GetChannelDesc({"Y"});
+    } else
+        ErrorExit("%s: image doesn't have RGB or luminance and alpha channels", filename);
+    if (!desc.IsIdentity() || int(desc.size()) != image.NChannels())
+        image = image.SelectChannels(desc, alloc);
+    return result;
 }
 
 bool Image::Write(std::string name, const ImageMetadata &metadata) const {
@@ -1316,8 +1368,16 @@ bool Image::WriteEXR(const std::string &name, const ImageMetadata &metadata) con
 ///////////////////////////////////////////////////////////////////////////
 // PNG Function Definitions
 
+// Test raw big-endian alpha before conversion to the internal half format.
+static bool PNG16HasTransparency(const unsigned char *data, size_t count, int nc) {
+    for (size_t i = nc - 1; i < count * nc; i += nc)
+        if (data[2 * i] != 255 || data[2 * i + 1] != 255)
+            return true;
+    return false;
+}
+
 static ImageAndMetadata ReadPNG(const std::string &name, Allocator alloc,
-                                ColorEncoding encoding) {
+                                ColorEncoding encoding, bool *sourceAlpha) {
     std::string contents = ReadFileContents(name);
 
     if (!encoding)
@@ -1331,31 +1391,56 @@ static ImageAndMetadata ReadPNG(const std::string &name, Allocator alloc,
     if (error != 0)
         ErrorExit("%s: %s", name, lodepng_error_text(error));
 
+    const auto type = state.info_png.color.colortype;
+    const auto *data = reinterpret_cast<const unsigned char *>(contents.data());
+    // Inspecting IHDR alone cannot tell whether a palette or color key has alpha.
+    bool key = type != LCT_RGBA && type != LCT_GREY_ALPHA &&
+               lodepng_chunk_find_const(data + 8, data + contents.size(), "tRNS");
+    bool transparency = sourceAlpha && key;
+    bool grayAlpha = sourceAlpha && (type == LCT_GREY_ALPHA || (type == LCT_GREY && key));
     Image image(alloc);
-    switch (state.info_png.color.colortype) {
+    switch (type) {
     case LCT_GREY:
     case LCT_GREY_ALPHA: {
+        int nc = grayAlpha ? 2 : 1;
+        std::vector<std::string> names{"Y"};
+        if (grayAlpha)
+            names.push_back("A");
         std::vector<unsigned char> buf;
         int bpp = state.info_png.color.bitdepth == 16 ? 16 : 8;
+        // LodePNG requires RGB(A) output for 16-bit color conversion. With
+        // a transparency key it must expand the key in the source precision.
+        int rawChannels = bpp == 16 && key ? 4 :
+                          bpp == 16 && type == LCT_GREY_ALPHA ? 2 : nc;
+        auto rawType = rawChannels == 4 ? LCT_RGBA :
+                       rawChannels == 2 ? LCT_GREY_ALPHA : LCT_GREY;
         error =
             lodepng::decode(buf, width, height, (const unsigned char *)contents.data(),
-                            contents.size(), LCT_GREY, bpp);
+                            contents.size(), rawType, bpp);
         if (error != 0)
             ErrorExit("%s: %s", name, lodepng_error_text(error));
 
-        if (state.info_png.color.bitdepth == 16) {
-            image = Image(PixelFormat::Half, Point2i(width, height), {"Y"});
+        if (bpp == 16) {
+            if (grayAlpha)
+                *sourceAlpha = PNG16HasTransparency(buf.data(), size_t(width) * height,
+                                                    rawChannels);
+            image = Image(PixelFormat::Half, Point2i(width, height), names);
             auto bufIter = buf.begin();
             for (unsigned int y = 0; y < height; ++y)
-                for (unsigned int x = 0; x < width; ++x, bufIter += 2) {
-                    // Convert from little endian.
-                    Float v = (((int)bufIter[0] << 8) + (int)bufIter[1]) / 65535.f;
+                for (unsigned int x = 0; x < width; ++x, bufIter += 2 * rawChannels) {
+                    // PNG stores 16-bit samples most significant byte first.
+                    Float v = (((int)bufIter[0] << 8) + (int)bufIter[1]) / Float(65535);
                     v = encoding.ToFloatLinear(v);
                     image.SetChannel(Point2i(x, y), 0, v);
+                    if (grayAlpha) {
+                        auto a = bufIter + 2 * (rawChannels - 1);
+                        Float alpha = ((int(a[0]) << 8) + a[1]) / Float(65535);
+                        image.SetChannel(Point2i(x, y), 1, alpha);
+                    }
                 }
             DCHECK(bufIter == buf.end());
         } else {
-            image = Image(PixelFormat::U256, Point2i(width, height), {"Y"}, encoding);
+            image = Image(PixelFormat::U256, Point2i(width, height), names, encoding);
             std::copy(buf.begin(), buf.end(), (uint8_t *)image.RawPointer({0, 0}));
         }
         return ImageAndMetadata{image, ImageMetadata()};
@@ -1363,7 +1448,7 @@ static ImageAndMetadata ReadPNG(const std::string &name, Allocator alloc,
     default: {
         std::vector<unsigned char> buf;
         int bpp = state.info_png.color.bitdepth == 16 ? 16 : 8;
-        bool hasAlpha = (state.info_png.color.colortype == LCT_RGBA);
+        bool hasAlpha = type == LCT_RGBA || transparency;
         // Force RGB if it's paletted or whatever.
         error =
             lodepng::decode(buf, width, height, (const unsigned char *)contents.data(),
@@ -1375,18 +1460,20 @@ static ImageAndMetadata ReadPNG(const std::string &name, Allocator alloc,
         metadata.colorSpace = RGBColorSpace::sRGB;
         if (state.info_png.color.bitdepth == 16) {
             if (hasAlpha) {
+                if (sourceAlpha)
+                    *sourceAlpha = PNG16HasTransparency(buf.data(), size_t(width) * height, 4);
                 image = Image(PixelFormat::Half, Point2i(width, height),
                               {"R", "G", "B", "A"});
                 auto bufIter = buf.begin();
                 for (unsigned int y = 0; y < height; ++y)
                     for (unsigned int x = 0; x < width; ++x, bufIter += 8) {
                         DCHECK(bufIter < buf.end());
-                        // Convert from little endian.
+                        // PNG stores 16-bit samples most significant byte first.
                         Float rgba[4] = {
-                            (((int)bufIter[0] << 8) + (int)bufIter[1]) / 65535.f,
-                            (((int)bufIter[2] << 8) + (int)bufIter[3]) / 65535.f,
-                            (((int)bufIter[4] << 8) + (int)bufIter[5]) / 65535.f,
-                            (((int)bufIter[6] << 8) + (int)bufIter[7]) / 65535.f};
+                            (((int)bufIter[0] << 8) + (int)bufIter[1]) / Float(65535),
+                            (((int)bufIter[2] << 8) + (int)bufIter[3]) / Float(65535),
+                            (((int)bufIter[4] << 8) + (int)bufIter[5]) / Float(65535),
+                            (((int)bufIter[6] << 8) + (int)bufIter[7]) / Float(65535)};
                         for (int c = 0; c < 3; ++c)
                             rgba[c] = encoding.ToFloatLinear(rgba[c]);
                         for (int c = 0; c < 4; ++c)
@@ -1399,11 +1486,11 @@ static ImageAndMetadata ReadPNG(const std::string &name, Allocator alloc,
                 for (unsigned int y = 0; y < height; ++y)
                     for (unsigned int x = 0; x < width; ++x, bufIter += 6) {
                         DCHECK(bufIter < buf.end());
-                        // Convert from little endian.
+                        // PNG stores 16-bit samples most significant byte first.
                         Float rgb[3] = {
-                            (((int)bufIter[0] << 8) + (int)bufIter[1]) / 65535.f,
-                            (((int)bufIter[2] << 8) + (int)bufIter[3]) / 65535.f,
-                            (((int)bufIter[4] << 8) + (int)bufIter[5]) / 65535.f};
+                            (((int)bufIter[0] << 8) + (int)bufIter[1]) / Float(65535),
+                            (((int)bufIter[2] << 8) + (int)bufIter[3]) / Float(65535),
+                            (((int)bufIter[4] << 8) + (int)bufIter[5]) / Float(65535)};
                         for (int c = 0; c < 3; ++c) {
                             rgb[c] = encoding.ToFloatLinear(rgb[c]);
                             image.SetChannel(Point2i(x, y), c, rgb[c]);

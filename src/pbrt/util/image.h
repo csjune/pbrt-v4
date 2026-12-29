@@ -344,8 +344,13 @@ class Image {
         return GetSamplingDistribution([](Point2f) { return Float(1); });
     }
 
+    bool HasNonOpaqueAlpha() const;
+
     static ImageAndMetadata Read(std::string filename, Allocator alloc = {},
                                  ColorEncoding encoding = nullptr);
+    // Canonical Y, YA, RGB or RGBA. Keep A only for non-opaque sources.
+    static ImageAndMetadata ReadTexture(const std::string &filename, Allocator alloc,
+                                        ColorEncoding encoding);
 
     bool Write(std::string name, const ImageMetadata &metadata = {}) const;
 

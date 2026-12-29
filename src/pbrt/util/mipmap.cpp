@@ -206,12 +206,6 @@ MIPMap::MIPMap(Image image, const RGBColorSpace *colorSpace, WrapMode wrapMode,
 }
 
 template <>
-Float MIPMap::Texel(int level, Point2i st) const {
-    DCHECK(level >= 0 && level < pyramid.size());
-    return pyramid[level].GetChannel(st, 0, wrapMode);
-}
-
-template <>
 RGB MIPMap::Texel(int level, Point2i st) const {
     DCHECK(level >= 0 && level < pyramid.size());
     if (int nc = pyramid[level].NChannels(); nc == 3 || nc == 4)
@@ -219,10 +213,21 @@ RGB MIPMap::Texel(int level, Point2i st) const {
                    pyramid[level].GetChannel(st, 1, wrapMode),
                    pyramid[level].GetChannel(st, 2, wrapMode));
     else {
-        CHECK_EQ(1, pyramid[level].NChannels());
+        CHECK(nc == 1 || nc == 2);
         Float v = pyramid[level].GetChannel(st, 0, wrapMode);
         return RGB(v, v, v);
     }
+}
+
+template <>
+Float MIPMap::Texel(int level, Point2i st) const {
+    DCHECK(level >= 0 && level < pyramid.size());
+    // Point samples, EWA taps and the coarsest level use the same scalar
+    // channel as bilinear interpolation. A retained alpha is always last.
+    const Image &image = pyramid[level];
+    if (image.NChannels() == 3)
+        return Texel<RGB>(level, st).Average();
+    return image.GetChannel(st, image.NChannels() - 1, wrapMode);
 }
 
 template <typename T>
@@ -291,7 +296,7 @@ RGB MIPMap::Bilerp(int level, Point2f st) const {
                    pyramid[level].BilerpChannel(st, 1, wrapMode),
                    pyramid[level].BilerpChannel(st, 2, wrapMode));
     else {
-        DCHECK_EQ(1, pyramid[level].NChannels());
+        DCHECK(nc == 1 || nc == 2);
         Float v = pyramid[level].BilerpChannel(st, 0, wrapMode);
         return RGB(v, v, v);
     }
@@ -351,32 +356,9 @@ T MIPMap::EWA(int level, Point2f st, Vector2f dst0, Vector2f dst1) const {
 MIPMap *MIPMap::CreateFromFile(const std::string &filename,
                                const MIPMapFilterOptions &options, WrapMode wrapMode,
                                ColorEncoding encoding, Allocator alloc) {
-    ImageAndMetadata imageAndMetadata = Image::Read(filename, alloc, encoding);
-
+    ImageAndMetadata imageAndMetadata =
+        Image::ReadTexture(filename, alloc, encoding);
     Image &image = imageAndMetadata.image;
-    if (image.NChannels() != 1) {
-        // Get the channels in a canonical order..
-        ImageChannelDesc rgbaDesc = image.GetChannelDesc({"R", "G", "B", "A"});
-        ImageChannelDesc rgbDesc = image.GetChannelDesc({"R", "G", "B"});
-        if (rgbaDesc) {
-            // Is alpha all ones?
-            bool allOne = true;
-            for (int y = 0; y < image.Resolution().y; ++y)
-                for (int x = 0; x < image.Resolution().x; ++x)
-                    if (image.GetChannels({x, y}, rgbaDesc)[3] != 1)
-                        allOne = false;
-            if (allOne)
-                image = image.SelectChannels(rgbDesc, alloc);
-            else
-                image = image.SelectChannels(rgbaDesc, alloc);
-        } else {
-            if (rgbDesc)
-                image = image.SelectChannels(rgbDesc, alloc);
-            else
-                ErrorExit("%s: image doesn't have R, G, and B channels", filename);
-        }
-    }
-
     const RGBColorSpace *colorSpace = imageAndMetadata.metadata.GetColorSpace();
     return alloc.new_object<MIPMap>(std::move(image), colorSpace, wrapMode, alloc,
                                     options);
@@ -397,7 +379,8 @@ Float MIPMap::Bilerp(int level, Point2f st) const {
     CHECK(level >= 0 && level < pyramid.size());
     switch (pyramid[level].NChannels()) {
     case 1:
-        return pyramid[level].BilerpChannel(st, 0, wrapMode);
+    case 2:
+        return pyramid[level].BilerpChannel(st, pyramid[level].NChannels() - 1, wrapMode);
     case 3:
         return pyramid[level].Bilerp(st, wrapMode).Average();
     case 4:
