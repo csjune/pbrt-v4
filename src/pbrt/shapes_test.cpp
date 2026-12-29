@@ -481,6 +481,22 @@ static Transform randomTransform(RNG &rng) {
     return t;
 }
 
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Sphere, RefinesObliqueHitAtReferencePrecision) {
+    Transform t = Translate(Vector3f(.5f, -.8f, 5.3f)), inv = Inverse(t);
+    Sphere sphere(&t, &inv, false, .8f, -.8f, .8f, 360);
+    Ray ray(Point3f(0, 0, 0), Vector3f(.023327226f, -.019546723f, .99953675f));
+    auto hit = sphere.BasicIntersect(ray, 100);
+    ASSERT_TRUE(bool(hit));
+    EXPECT_EQ(hit->tHit, 5.206593f);
+    EXPECT_EQ(hit->pObj, Point3f(-.378544688f, .69822824f, -.0958190113f));
+    auto si = sphere.InteractionFromIntersection(*hit, -ray.d, 0);
+    // The shared CPU acos rounds the lower pole angle to binary32 pi.
+    EXPECT_EQ(math::acos(-1.f), Pi);
+    EXPECT_EQ(si.shading.n, Normal3f(-.47318089f, .87278527f, -.119773768f));
+}
+#endif
+
 TEST(FullSphere, ExtremeRadiusNormals) {
     // The hit is representable even when the fourth power of the radius
     // or the cross product of the tangents is out of range.
