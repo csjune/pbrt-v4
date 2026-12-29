@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -277,6 +278,9 @@ class RGBFilm : public FilmBase {
             Float maxComponentValue = Infinity, bool writeFP16 = true,
             Allocator alloc = {});
 
+    // Make a separate RGB image with the same reconstruction and color settings.
+    static std::unique_ptr<RGBFilm> CreateMatching(Film film, const std::string &filename);
+
     static RGBFilm *Create(const ParameterDictionary &parameters, Float exposureTime,
                            Filter filter, const RGBColorSpace *colorSpace,
                            const FileLoc *loc, Allocator alloc);
@@ -385,6 +389,8 @@ class GBufferFilm : public FilmBase {
         double rgbAlbedoSum[3] = {0., 0., 0.};
         VarianceEstimator<Float> rgbVariance[3];
     };
+
+    friend class RGBFilm;
 
     // GBufferFilm Private Members
     AnimatedTransform outputFromRender;
@@ -528,6 +534,8 @@ class SpectralFilm : public FilmBase {
         double *bucketSums, *weightSums;
         AtomicDouble *bucketSplats;
     };
+
+    friend class RGBFilm;
 
     // SpectralFilm Private Members
     const RGBColorSpace *colorSpace;
