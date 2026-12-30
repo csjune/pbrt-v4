@@ -94,6 +94,42 @@ TEST(BVHAggregate, InstanceParentParameter) {
     EXPECT_FALSE(nested.IntersectP(shortRay, NextFloatDown(hit->tHit)));
 }
 
+TEST(Curve, NonUnitRayEndpoint) {
+    Transform id;
+    Point3f cp[] = {{-1, 0, 0}, {-.4f, .35f, .3f}, {.4f, -.2f, -.1f}, {1, 0, .2f}};
+    CurveCommon common({cp, 4}, .25f, .08f, CurveType::Cylinder, {}, &id, &id, false);
+    Curve segment(&common, .25f, .5f);
+    Ray ray({-.37f, .14f, -1.5f}, {.17f, -.08f, 1.2f});
+    auto hit = segment.Intersect(ray, Infinity);
+    ASSERT_TRUE(bool(hit));
+    EXPECT_TRUE(segment.IntersectP(ray, hit->tHit));
+    EXPECT_TRUE(bool(segment.Intersect(ray, hit->tHit)));
+    EXPECT_FALSE(segment.IntersectP(ray, NextFloatDown(hit->tHit)));
+}
+
+TEST(Curve, ScaledRayEndpoint) {
+    Transform id;
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    constexpr Float large = 0x1p560;
+#else
+    constexpr Float large = 0x1p80f;
+#endif
+    for (Float y : {Float(1), Float(1.015625), Float(1.21875)}) {
+        Point3f cp[] = {{-3, y, 0}, {-1, y, 0}, {1, y, 0}, {3, y, 0}};
+        CurveCommon common({cp, 4}, .25f, .25f, CurveType::Flat, {}, &id, &id, false);
+        Curve curve(&common, 0, 1);
+        for (Float d : {1.0625f * large, 2.3125f * large, 1 / (1.625f * large)}) {
+            Ray ray({0, 0, 0}, {0, d, 0});
+            auto hit = curve.Intersect(ray, Infinity);
+            ASSERT_TRUE(bool(hit));
+            EXPECT_EQ(y / d, hit->tHit);
+            EXPECT_TRUE(curve.IntersectP(ray, hit->tHit));
+            EXPECT_TRUE(bool(curve.Intersect(ray, hit->tHit)));
+            EXPECT_FALSE(curve.IntersectP(ray, NextFloatDown(hit->tHit)));
+        }
+    }
+}
+
 TEST(Curve, ParentRayParameter) {
     Transform identity;
     Point3f cp[] = {{-3, 0, 1}, {-1, 0, 1}, {1, 0, 1}, {3, 0, 1}};

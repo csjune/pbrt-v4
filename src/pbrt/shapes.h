@@ -1275,7 +1275,8 @@ class Curve {
     // Curve Private Methods
     bool IntersectRay(const Ray &r, Float tMax,
                       pstd::optional<ShapeIntersection> *si) const;
-    bool RecursiveIntersect(const Ray &r, Float tMax, pstd::span<const Point3f> cp,
+    bool RecursiveIntersect(const Ray &r, Float tMax, Float scale,
+                            pstd::span<const Point3f> cp,
                             const Transform &ObjectFromRay, Float u0, Float u1, int depth,
                             pstd::optional<ShapeIntersection> *si) const;
 
