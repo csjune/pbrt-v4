@@ -269,6 +269,8 @@ class BVHLightSampler {
 
     PBRT_CPU_GPU
     pstd::optional<SampledLight> Sample(const LightSampleContext &ctx, Float u) const {
+        if (nodes.empty() && infiniteLights.empty())
+            return {};
         // Compute infinite light sampling probability _pInfinite_
         Float pInfinite = Float(infiniteLights.size()) /
                           Float(infiniteLights.size() + (nodes.empty() ? 0 : 1));
@@ -327,9 +329,14 @@ class BVHLightSampler {
 
     PBRT_CPU_GPU
     Float PMF(const LightSampleContext &ctx, Light light) const {
-        // Handle infinite _light_ PMF computation
-        if (!lightToBitTrail.HasKey(light))
+        // A bounded light with zero power also has no bit trail. Only
+        // unbounded lights receive a share of the infinite-light group.
+        if (!lightToBitTrail.HasKey(light)) {
+            LightType type = light.Type();
+            if (type != LightType::Infinite && type != LightType::DeltaDirection)
+                return 0;
             return 1.f / (infiniteLights.size() + (nodes.empty() ? 0 : 1));
+        }
 
         // Initialize local variables for BVH traversal for PMF computation
         uint32_t bitTrail = lightToBitTrail[light];
@@ -347,6 +354,10 @@ class BVHLightSampler {
             const LightBVHNode *node = &nodes[nodeIndex];
             if (node->isLeaf) {
                 DCHECK_EQ(light, lights[node->childOrLightIndex]);
+                // A single leaf has no parent to reject a zero-importance sample.
+                if (nodeIndex == 0 &&
+                    !(node->lightBounds.Importance(p, n, allLightBounds) > 0))
+                    return 0;
                 return pmf;
             }
             // Compute child importances and update PMF for current node
