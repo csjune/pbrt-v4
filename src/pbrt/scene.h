@@ -83,6 +83,7 @@ struct CameraSceneEntity : public SceneEntity {
     }
 
     CameraTransform cameraTransform;
+    bool validTransform = true;
     std::string medium;
 };
 
