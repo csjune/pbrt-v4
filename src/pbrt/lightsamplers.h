@@ -329,23 +329,24 @@ class BVHLightSampler {
 
     PBRT_CPU_GPU
     Float PMF(const LightSampleContext &ctx, Light light) const {
+        if (nodes.empty() && infiniteLights.empty())
+            return 0;
+        Float pInfinite = Float(infiniteLights.size()) /
+                          Float(infiniteLights.size() + (nodes.empty() ? 0 : 1));
         // A bounded light with zero power also has no bit trail. Only
         // unbounded lights receive a share of the infinite-light group.
         if (!lightToBitTrail.HasKey(light)) {
             LightType type = light.Type();
             if (type != LightType::Infinite && type != LightType::DeltaDirection)
                 return 0;
-            return 1.f / (infiniteLights.size() + (nodes.empty() ? 0 : 1));
+            // Match both divisions in Sample, including their rounding.
+            return infiniteLights.empty() ? 0 : pInfinite / infiniteLights.size();
         }
 
         // Initialize local variables for BVH traversal for PMF computation
         uint32_t bitTrail = lightToBitTrail[light];
         Point3f p = ctx.p();
         Normal3f n = ctx.ns;
-        // Compute infinite light sampling probability _pInfinite_
-        Float pInfinite = Float(infiniteLights.size()) /
-                          Float(infiniteLights.size() + (nodes.empty() ? 0 : 1));
-
         Float pmf = 1 - pInfinite;
         int nodeIndex = 0;
 

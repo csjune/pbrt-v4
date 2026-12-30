@@ -294,8 +294,12 @@ PBRT_CPU_GPU pstd::optional<SampledLight> ExhaustiveLightSampler::Sample(const L
 }
 
 PBRT_CPU_GPU Float ExhaustiveLightSampler::PMF(const LightSampleContext &ctx, Light light) const {
+    if (infiniteLights.empty() && lightBounds.empty())
+        return 0;
+    Float pInfinite = Float(infiniteLights.size()) /
+                      Float(infiniteLights.size() + (!lightBounds.empty() ? 1 : 0));
     if (!lightToBoundedIndex.HasKey(light))
-        return 1.f / (infiniteLights.size() + (!lightBounds.empty() ? 1 : 0));
+        return infiniteLights.empty() ? 0 : pInfinite / infiniteLights.size();
 
     Float importanceSum = 0;
     Float lightImportance = 0;
@@ -305,8 +309,6 @@ PBRT_CPU_GPU Float ExhaustiveLightSampler::PMF(const LightSampleContext &ctx, Li
         if (light == boundedLights[i])
             lightImportance = importance;
     }
-    Float pInfinite = Float(infiniteLights.size()) /
-                      Float(infiniteLights.size() + (!lightBounds.empty() ? 1 : 0));
     Float pdf = lightImportance / importanceSum * (1. - pInfinite);
     return pdf;
 }
