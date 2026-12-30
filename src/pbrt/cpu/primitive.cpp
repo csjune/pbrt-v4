@@ -113,7 +113,8 @@ pstd::optional<ShapeIntersection> TransformedPrimitive::Intersect(const Ray &r,
                                                                   Float tMax) const {
     // Transform ray to primitive-space and intersect with primitive
     Float dt;
-    Ray ray = renderFromPrimitive->ApplyInverse(r, &tMax, &dt);
+    Ray ray =
+        TransformGeometryRay(renderFromPrimitive->GetInverseMatrix(), r, &tMax, &dt);
     pstd::optional<ShapeIntersection> si = primitive.Intersect(ray, tMax);
     if (!si)
         return {};
@@ -127,7 +128,7 @@ pstd::optional<ShapeIntersection> TransformedPrimitive::Intersect(const Ray &r,
 }
 
 bool TransformedPrimitive::IntersectP(const Ray &r, Float tMax) const {
-    Ray ray = renderFromPrimitive->ApplyInverse(r, &tMax);
+    Ray ray = TransformGeometryRay(renderFromPrimitive->GetInverseMatrix(), r, &tMax);
     return primitive.IntersectP(ray, tMax);
 }
 
@@ -144,7 +145,8 @@ pstd::optional<ShapeIntersection> AnimatedPrimitive::Intersect(const Ray &r,
     // Compute _ray_ after transformation by _renderFromPrimitive_
     Transform interpRenderFromPrimitive = renderFromPrimitive.Interpolate(r.time);
     Float dt;
-    Ray ray = interpRenderFromPrimitive.ApplyInverse(r, &tMax, &dt);
+    Ray ray =
+        TransformGeometryRay(interpRenderFromPrimitive.GetInverseMatrix(), r, &tMax, &dt);
     pstd::optional<ShapeIntersection> si = primitive.Intersect(ray, tMax);
     if (!si)
         return {};
@@ -157,7 +159,8 @@ pstd::optional<ShapeIntersection> AnimatedPrimitive::Intersect(const Ray &r,
 }
 
 bool AnimatedPrimitive::IntersectP(const Ray &r, Float tMax) const {
-    Ray ray = renderFromPrimitive.ApplyInverse(r, &tMax);
+    Transform interpRenderFromPrimitive = renderFromPrimitive.Interpolate(r.time);
+    Ray ray = TransformGeometryRay(interpRenderFromPrimitive.GetInverseMatrix(), r, &tMax);
     return primitive.IntersectP(ray, tMax);
 }
 
