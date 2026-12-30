@@ -297,6 +297,11 @@ class MixMaterial {
     PBRT_CPU_GPU
     Material GetMaterial(int i) const { return materials[i]; }
 
+    PBRT_CPU_GPU
+    bool AmountNeedsDifferentials() const {
+        return amount && !amount.Is<FloatConstantTexture>();
+    }
+
     static const char *Name() { return "MixMaterial"; }
 
     PBRT_CPU_GPU

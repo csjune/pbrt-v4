@@ -80,29 +80,8 @@ void WavefrontPathIntegrator::EvaluateMaterialAndBSDF(MaterialEvalQueue *evalQue
                 Point3f pc = movingFromCamera.ApplyInverse(Point3f(w.pi));
                 Normal3f nc = movingFromCamera.ApplyInverse(w.n);
                 camera.Approximate_dp_dxy(pc, nc, w.time, samplesPerPixel, &dpdx, &dpdy);
-                Vector3f dpdu = w.dpdu, dpdv = w.dpdv;
-                // Estimate screen-space change in $(u,v)$
-                // Compute $\transpose{\XFORM{A}} \XFORM{A}$ and its determinant
-                Float ata00 = Dot(dpdu, dpdu), ata01 = Dot(dpdu, dpdv);
-                Float ata11 = Dot(dpdv, dpdv);
-                Float invDet = 1 / DifferenceOfProducts(ata00, ata11, ata01, ata01);
-                invDet = IsFinite(invDet) ? invDet : 0.f;
-
-                // Compute $\transpose{\XFORM{A}} \VEC{b}$ for $x$ and $y$
-                Float atb0x = Dot(dpdu, dpdx), atb1x = Dot(dpdv, dpdx);
-                Float atb0y = Dot(dpdu, dpdy), atb1y = Dot(dpdv, dpdy);
-
-                // Compute $u$ and $v$ derivatives with respect to $x$ and $y$
-                dudx = DifferenceOfProducts(ata11, atb0x, ata01, atb1x) * invDet;
-                dvdx = DifferenceOfProducts(ata00, atb1x, ata01, atb0x) * invDet;
-                dudy = DifferenceOfProducts(ata11, atb0y, ata01, atb1y) * invDet;
-                dvdy = DifferenceOfProducts(ata00, atb1y, ata01, atb0y) * invDet;
-
-                // Clamp derivatives of $u$ and $v$ to reasonable values
-                dudx = IsFinite(dudx) ? Clamp(dudx, -1e8f, 1e8f) : 0.f;
-                dvdx = IsFinite(dvdx) ? Clamp(dvdx, -1e8f, 1e8f) : 0.f;
-                dudy = IsFinite(dudy) ? Clamp(dudy, -1e8f, 1e8f) : 0.f;
-                dvdy = IsFinite(dvdy) ? Clamp(dvdy, -1e8f, 1e8f) : 0.f;
+                WavefrontUVDifferentials(w.dpdu, w.dpdv, dpdx, dpdy, dudx, dudy,
+                                         dvdx, dvdy);
             }
 
             // Compute shading normal if bump or normal mapping is being used

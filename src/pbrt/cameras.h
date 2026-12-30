@@ -163,8 +163,8 @@ class CameraBase {
     std::string ToString() const;
 
     PBRT_CPU_GPU
-    void Approximate_dp_dxy(Point3f p, Normal3f n, Float time, int samplesPerPixel,
-                            Vector3f *dpdx, Vector3f *dpdy) const {
+    void Approximate_dp_dxy_Scaled(Point3f p, Normal3f n, Float time, Float sppScale,
+                                   Vector3f *dpdx, Vector3f *dpdy) const {
         // Compute tangent plane equation for ray differential intersections
         Point3f pCamera = CameraFromRender(p, time);
         Transform DownZFromCamera =
@@ -183,14 +183,20 @@ class CameraBase {
         Point3f px = xRay(tx), py = yRay(ty);
 
         // Estimate $\dpdx$ and $\dpdy$ in tangent plane at intersection point
-        Float sppScale =
-            GetOptions().disablePixelJitter
-                ? 1
-                : std::max<Float>(.125, 1 / std::sqrt((Float)samplesPerPixel));
         *dpdx =
             sppScale * RenderFromCamera(DownZFromCamera.ApplyInverse(px - pDownZ), time);
         *dpdy =
             sppScale * RenderFromCamera(DownZFromCamera.ApplyInverse(py - pDownZ), time);
+    }
+
+    PBRT_CPU_GPU
+    void Approximate_dp_dxy(Point3f p, Normal3f n, Float time, int samplesPerPixel,
+                            Vector3f *dpdx, Vector3f *dpdy) const {
+        Float sppScale =
+            GetOptions().disablePixelJitter
+                ? 1
+                : std::max<Float>(.125, 1 / std::sqrt((Float)samplesPerPixel));
+        Approximate_dp_dxy_Scaled(p, n, time, sppScale, dpdx, dpdy);
     }
 
   protected:
@@ -646,6 +652,20 @@ PBRT_CPU_GPU inline void Camera::Approximate_dp_dxy(Point3f p, Normal3f n, Float
             return ptr->Approximate_dp_dxy(p, n, time, samplesPerPixel, dpdx, dpdy);
         };
         return Dispatch(approx);
+    }
+}
+
+PBRT_CPU_GPU inline void Approximate_dp_dxy_Scaled(Camera camera, Point3f p, Normal3f n,
+                                                   Float time, Float sppScale,
+                                                   Vector3f *dpdx, Vector3f *dpdy) {
+    if constexpr (AllInheritFrom<CameraBase>(Camera::Types())) {
+        ((const CameraBase *)camera.ptr())
+            ->Approximate_dp_dxy_Scaled(p, n, time, sppScale, dpdx, dpdy);
+    } else {
+        auto approx = [&](auto ptr) {
+            ptr->Approximate_dp_dxy_Scaled(p, n, time, sppScale, dpdx, dpdy);
+        };
+        camera.Dispatch(approx);
     }
 }
 

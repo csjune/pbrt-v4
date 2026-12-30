@@ -241,6 +241,8 @@ WavefrontPathIntegrator::WavefrontPathIntegrator(
 
     rayQueues[0] = alloc.new_object<RayQueue>(maxQueueSize, alloc);
     rayQueues[1] = alloc.new_object<RayQueue>(maxQueueSize, alloc);
+    for (RayQueue *q : rayQueues)
+        q->mixFilter = WavefrontMixFilter(camera, samplesPerPixel);
 
     shadowRayQueue = alloc.new_object<ShadowRayQueue>(maxQueueSize, alloc);
 
@@ -394,6 +396,7 @@ Float WavefrontPathIntegrator::Render() {
                     Do(
                        "Reset queues before tracing rays", PBRT_CPU_GPU_LAMBDA() {
                            nextQueue->Reset();
+                           nextQueue->mixFilter.movingFromCamera = cameraMotion;
                            if (shadowRayQueue)
                                shadowRayQueue->Reset();
                            // Reset queues before tracing next batch of rays
