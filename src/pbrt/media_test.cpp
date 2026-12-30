@@ -64,6 +64,53 @@ TEST(NanoVDBMedium, TranslatedDensityAndTemperature) {
     }
 }
 
+TEST(NanoVDBMedium, MajorantIncludesRoundedCellBoundary) {
+    // The upper y face of cell 12 maps just above index 13 in both
+    // precisions. With one voxel of filter padding, the upper bound rounds up to 15.
+    // Missing that voxel would skip a distance draw, even in empty space.
+    constexpr double spacing = .31;
+    nanovdb::GridBuilder<float> builder(0.f);
+    builder.setGridClass(nanovdb::GridClass::FogVolume);
+    auto edit = builder.getAccessor();
+    edit.setValue(nanovdb::Coord(0, 0, 0), 1.f);
+    edit.setValue(nanovdb::Coord(32, 15, 32), 1.f);
+    edit.setValue(nanovdb::Coord(63, 63, 63), 1.f);
+    auto grid = builder.getHandle<nanovdb::AbsDiff, NanoVDBBuffer>(
+        spacing, nanovdb::Vec3d(0, 0, 0), "density");
+    ConstantSpectrum one(1);
+    NanoVDBMedium volume(Transform(), &one, &one, 1, 0, std::move(grid), {}, 0, 0, 1,
+                         Allocator());
+
+    // Stay inside one cell so an adjacent majorant cannot mask a miss.
+    auto lambda = SampledWavelengths::SampleVisible(.5f);
+    auto check = [&](int y, Float expected) {
+        Point3f p(Float(32.5 * spacing), Float((y + .5) * spacing), Float(32.5 * spacing));
+        Ray ray(p, Vector3f(1, 0, 0), 0, &volume);
+        EXPECT_EQ(volume.SamplePoint(p, lambda).sigma_a, SampledSpectrum(0.f));
+        Float tMax = Float(spacing / 4);
+        auto iter = volume.SampleRay(ray, tMax, lambda);
+        auto seg = iter.Next();
+        // An empty cell may be skipped or returned with a zero majorant.
+        EXPECT_EQ(seg ? seg->sigma_maj : SampledSpectrum(0.f), SampledSpectrum(expected));
+        EXPECT_FALSE(iter.Next().has_value());
+
+        RNG rng(1, 2), reference = rng;
+        if (expected > 0)
+            reference.Uniform<Float>();
+        bool sampled = false;
+        SampleT_maj(ray, tMax, .001f, rng, lambda,
+                    [&](Point3f, MediumProperties, SampledSpectrum maj, SampledSpectrum) {
+                        sampled = true;
+                        EXPECT_EQ(maj, SampledSpectrum(expected));
+                        return false;
+                    });
+        EXPECT_EQ(sampled, expected > 0);
+        EXPECT_EQ(rng - reference, 0);
+    };
+    check(11, 0);
+    check(12, 2);
+}
+
 TEST(NanoVDBMedium, TrilinearPrecisionAtLeafBoundaries) {
     // Differences across adjacent z samples require promotion before
     // subtracting the two float voxels in a double-precision build.
