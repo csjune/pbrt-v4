@@ -569,6 +569,7 @@ class alignas(64) monotonic_buffer_resource : public memory_resource {
         }
         block_list = nullptr;
         current = nullptr;
+        current_pos = 0;
     }
 
     memory_resource *upstream_resource() const { return upstream; }
@@ -580,7 +581,7 @@ class alignas(64) monotonic_buffer_resource : public memory_resource {
         if (bytes > block_size)
             // do_allocate() passes large allocations on to the upstream memory resource,
             // so we might as well deallocate when it's possible.
-            upstream->deallocate(p, bytes);
+            upstream->deallocate(p, bytes, alignment);
     }
 
     bool do_is_equal(const memory_resource &other) const noexcept override {
@@ -607,7 +608,9 @@ class alignas(64) monotonic_buffer_resource : public memory_resource {
 
         return b;
     }
-    void free_block(block *b) { upstream->deallocate(b, sizeof(block) + b->size); }
+    void free_block(block *b) {
+        upstream->deallocate(b, sizeof(block) + b->size, alignof(block));
+    }
 
 #ifndef NDEBUG
     std::thread::id constructTID;

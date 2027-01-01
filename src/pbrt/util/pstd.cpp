@@ -7,6 +7,10 @@
 #include <pbrt/util/check.h>
 #include <pbrt/util/memory.h>
 
+#include <algorithm>
+#include <limits>
+#include <memory>
+
 namespace pstd {
 
 namespace pmr {
@@ -86,18 +90,31 @@ void *monotonic_buffer_resource::do_allocate(size_t bytes, size_t align) {
         // smaller allocations have a chance at using up more of it.
         return upstream->allocate(bytes, align);
 
-    if ((current_pos % align) != 0)
-        current_pos += align - (current_pos % align);
-    DCHECK_EQ(0, current_pos % align);
+    if (align == 0)
+        align = 1;
 
-    if (!current || current_pos + bytes > current->size) {
-        current = allocate_block(block_size);
-        current_pos = 0;
-    }
+    // The payload follows a block header, so an aligned offset alone
+    // doesn't guarantee an aligned address. Account for the actual padding
+    // both when checking the remaining space and when advancing the cursor.
+    auto tryAllocate = [&]() -> void * {
+        size_t remaining = current->size - current_pos;
+        void *ptr = static_cast<char *>(current->ptr) + current_pos;
+        if (!std::align(align, bytes, ptr, remaining))
+            return nullptr;
+        current_pos = current->size - remaining + bytes;
+        return ptr;
+    };
+    if (current)
+        if (void *ptr = tryAllocate())
+            return ptr;
 
-    void *ptr = (char *)current->ptr + current_pos;
-    current_pos += bytes;
-    return ptr;
+    // Even a full-block request may need padding after the header.
+    constexpr size_t maxPayload = std::numeric_limits<size_t>::max() - sizeof(block);
+    CHECK_LE(block_size, maxPayload);
+    CHECK_LE(align - 1, maxPayload - bytes);
+    current = allocate_block(std::max(block_size, bytes + (align - 1)));
+    current_pos = 0;
+    return tryAllocate();
 }
 
 }  // namespace pmr
