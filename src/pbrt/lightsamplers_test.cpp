@@ -470,3 +470,114 @@ TEST(BVHLightSampling, CoincidentAndOverflowFinite) {
         }
     }
 }
+
+static void CheckDeepBitTrail(int count, int exponent) {
+    // With a factor of eight between centroids, all but the last light land
+    // in buckets 0 and 1 on both axes. Each split peels off one right leaf,
+    // leaving the two innermost lights at depth count - 1.
+    ConstantSpectrum one(1);
+    std::vector<std::unique_ptr<PointLight>> points;
+    std::vector<Light> lights;
+    for (int i = 0; i < count; ++i) {
+        Float x = std::ldexp(Float(1), 3 * i - exponent);
+        points.push_back(std::make_unique<PointLight>(
+            Translate(Vector3f(x, x, 0)), MediumInterface(), &one, i == 1 ? 2 : 1));
+        lights.push_back(points.back().get());
+    }
+    BVHLightSampler sampler(lights, Allocator());
+    Interaction ctx(Point3f(0, 0, std::ldexp(Float(1), exponent)), 0, Medium(nullptr));
+    Float sum = 0;
+    for (Light light : lights) {
+        Float pmf = sampler.PMF(ctx, light);
+        ASSERT_GT(pmf, 0);
+        auto sample = sampler.Sample(ctx, sum + pmf / 2);
+        ASSERT_TRUE(bool(sample));
+        EXPECT_EQ(light, sample->light);
+        EXPECT_NEAR(pmf, sample->p, 1e-6);
+        sum += pmf;
+    }
+    EXPECT_NEAR(1, sum, 1e-5);
+}
+
+TEST(BVHLightSampling, DeepBitTrail) {
+    // The right turn at bit 33 requires more than a 32-bit trail.
+    CheckDeepBitTrail(35, 51);
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    // Double precision also permits a finite squared distance at depth 64.
+    CheckDeepBitTrail(65, 96);
+#endif
+}
+
+TEST(BVHLightSampling, CoincidentPointLights) {
+    ConstantSpectrum one(1);
+    PointLight a(Transform(), MediumInterface(), &one, 1);
+    PointLight b(Transform(), MediumInterface(), &one, 3);
+    std::vector<Light> lights{&a, &b};
+    BVHLightSampler sampler(lights, Allocator());
+    Interaction ctx(Point3f(0, 0, 0), 0, Medium(nullptr));
+
+    LightBounds bounds = *a.Bounds();
+    CompactLightBounds compact(bounds, bounds.bounds);
+    Float importance = compact.Importance(ctx.p(), Normal3f(), bounds.bounds);
+    EXPECT_TRUE(IsFinite(importance));
+    EXPECT_GT(importance, 0);
+    EXPECT_NEAR(0.25, sampler.PMF(ctx, &a), 1e-6);
+    EXPECT_NEAR(0.75, sampler.PMF(ctx, &b), 1e-6);
+    for (Float u : {Float(0), Float(0.5), OneMinusEpsilon}) {
+        auto sample = sampler.Sample(ctx, u);
+        ASSERT_TRUE(bool(sample));
+        EXPECT_EQ(u < 0.25 ? &a : &b, sample->light.Cast<PointLight>());
+        EXPECT_EQ(sampler.PMF(ctx, sample->light), sample->p);
+    }
+
+    // A surface normal suppresses both zero-direction contributions.
+    Normal3f n(0, 0, 1);
+    LightSampleContext surface(ctx.pi, n, n);
+    EXPECT_EQ(0, compact.Importance(ctx.p(), n, bounds.bounds));
+    EXPECT_FALSE(bool(sampler.Sample(surface, 0)));
+    EXPECT_EQ(0, sampler.PMF(surface, &a));
+    EXPECT_EQ(0, sampler.PMF(surface, &b));
+}
+
+TEST(BVHLightSampling, OverflowingImportanceSum) {
+    ConstantSpectrum one(1);
+    // Keep each flux and importance finite, but overflow the sum at d^2 = 1/4.
+    Float scale = std::numeric_limits<Float>::max() / 64;
+    PointLight a(Transform(), MediumInterface(), &one, scale);
+    PointLight b(Transform(), MediumInterface(), &one, scale / 2);
+    std::vector<Light> lights{&a, &b};
+    BVHLightSampler sampler(lights, Allocator());
+    Interaction ctx(Point3f(0, 0, 0.5), 0, Medium(nullptr));
+    EXPECT_NEAR(2. / 3, sampler.PMF(ctx, &a), 1e-6);
+    EXPECT_NEAR(1. / 3, sampler.PMF(ctx, &b), 1e-6);
+    for (Float u : {Float(0.5), Float(0.75)}) {
+        auto sample = sampler.Sample(ctx, u);
+        ASSERT_TRUE(bool(sample));
+        EXPECT_EQ(u < 2. / 3 ? &a : &b, sample->light.Cast<PointLight>());
+        EXPECT_EQ(sampler.PMF(ctx, sample->light), sample->p);
+    }
+}
+
+TEST(BVHLightSampling, TiedChildrenAfterPartition) {
+    // Separate right points give the root split positive cost. The two
+    // coincident left points split at the midpoint in their new order.
+    ConstantSpectrum one(1);
+    PointLight rightA(Translate(Vector3f(2, 2, 0)), MediumInterface(), &one, 1);
+    PointLight rightB(Translate(Vector3f(2.125, 2.125, 0)), MediumInterface(), &one, 1);
+    PointLight leftA(Translate(Vector3f(-2, -2, 0)), MediumInterface(), &one, 1);
+    PointLight leftB(Translate(Vector3f(-2, -2, 0)), MediumInterface(), &one, 1);
+    std::vector<Light> lights{&rightA, &rightB, &leftA, &leftB};
+    BVHLightSampler sampler(lights, Allocator());
+    Interaction ctx(Point3f(0, 0, 4), 0, Medium(nullptr));
+    Float cdf = 0;
+    for (Light light : {Light(&leftB), Light(&leftA), Light(&rightB), Light(&rightA)}) {
+        Float pmf = sampler.PMF(ctx, light);
+        ASSERT_GT(pmf, 0);
+        auto sample = sampler.Sample(ctx, cdf + pmf / 2);
+        ASSERT_TRUE(bool(sample));
+        EXPECT_EQ(light, sample->light);
+        EXPECT_NEAR(pmf, sample->p, 1e-6);
+        cdf += pmf;
+    }
+    EXPECT_NEAR(cdf, 1, 1e-6);
+}

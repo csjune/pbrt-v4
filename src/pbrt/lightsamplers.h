@@ -344,7 +344,7 @@ class BVHLightSampler {
         }
 
         // Initialize local variables for BVH traversal for PMF computation
-        uint32_t bitTrail = lightToBitTrail[light];
+        uint64_t bitTrail = lightToBitTrail[light];
         Point3f p = ctx.p();
         Normal3f n = ctx.ns;
         Float pmf = 1 - pInfinite;
@@ -410,7 +410,7 @@ class BVHLightSampler {
 
     std::pair<int, LightBounds> buildBVH(
         std::vector<std::pair<int, LightBounds>> &bvhLights, int start, int end,
-        uint32_t bitTrail, int depth);
+        uint64_t bitTrail, int depth);
 
     Float EvaluateCost(const LightBounds &b, const Bounds3f &bounds, int dim) const {
         // Evaluate direction bounds measure for _LightBounds_
@@ -432,7 +432,7 @@ class BVHLightSampler {
     pstd::vector<Light> infiniteLights;
     Bounds3f allLightBounds;
     pstd::vector<LightBVHNode> nodes;
-    HashMap<Light, uint32_t> lightToBitTrail;
+    HashMap<Light, uint64_t> lightToBitTrail;
 };
 
 // ExhaustiveLightSampler Definition
