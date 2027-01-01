@@ -17,7 +17,10 @@
 #include <pbrt/util/rng.h>
 #include <pbrt/util/sampling.h>
 
+#include <lodepng/lodepng.h>
+
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <cmath>
 
@@ -1199,3 +1202,222 @@ TEST(Image, JointBilateralFilterExact) {
             EXPECT_NEAR(constFiltered.GetChannel({x, y}, 0), Float(3.5), 1e-5f);
 }
 
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Image, EWAObliqueFootprint) {
+    // v4 Float: reassociating the quadratic moves taps across LUT boundaries.
+    constexpr int n = 256;
+    Image image(PixelFormat::Float, {n, n}, {"R", "G", "B"});
+    for (int y = 0; y < n; ++y)
+        image.SetChannels({128, y}, {1.f, 0.5f, 0.f});
+    MIPMapFilterOptions options;
+    options.maxAnisotropy = 128;
+    MIPMap mip(std::move(image), RGBColorSpace::sRGB, WrapMode::Repeat, Allocator(),
+               options);
+    const Point2f st(128.5f / n, 128.5f / n);
+    const Vector2f dx(60.f / n, 60.f / n), dy(0, 1.f / n);
+    const RGB rgb = mip.Filter<RGB>(st, dx, dy);
+    EXPECT_NEAR(rgb.r, 0.016479373f, 2e-7f);
+    EXPECT_NEAR(rgb.g, 0.0082396865f, 1e-7f);
+    EXPECT_EQ(rgb.b, 0.f);
+    // Each nonzero RGB texel has mean (1 + 0.5 + 0) / 3 = 0.5.
+    EXPECT_NEAR(mip.Filter<Float>(st, dx, dy), 0.0082396865f, 1e-7f);
+}
+#endif
+
+TEST(ImageIO, MipAlphaNormalizationOrder) {
+    // The mean is halfway between two alpha codes. Normalizing after
+    // summing four bytes at level one changes the level-two code to 122.
+    constexpr uint8_t alpha[] = {115, 232, 120, 37, 126, 178, 49, 133,
+                                57, 115, 7, 201, 91, 236, 175, 72};
+    pstd::vector<uint8_t> pixels(4 * 4 * 4, uint8_t(0));
+    for (int i = 0; i < 16; ++i)
+        pixels[4 * i + 3] = alpha[i];
+    Image img(std::move(pixels), {4, 4}, {"R", "G", "B", "A"}, ColorEncoding::sRGB);
+    auto mip = Image::GeneratePyramid(std::move(img), WrapMode::Repeat);
+    ASSERT_EQ(3, mip.size());
+    EXPECT_EQ(Float(121) / 255, mip[2].GetChannel({0, 0}, 3));
+}
+
+TEST(ImageIO, MipHalfFloatAccumulation) {
+    // Two consecutive ties in the float image round down. A single
+    // rounding after summation in double would increase the final half.
+    Image img(PixelFormat::Half, {2, 2}, {"Y"});
+    img.SetChannel({0, 0}, 0, 1);
+    img.SetChannel({1, 0}, 0, 0x1p-11f);
+    img.SetChannel({0, 1}, 0, 0x1p-24f);
+    img.SetChannel({1, 1}, 0, 0x1p-24f);
+    auto mip = Image::GeneratePyramid(std::move(img), WrapMode::Repeat);
+    ASSERT_EQ(2, mip.size());
+    EXPECT_EQ(.25f, mip[1].GetChannel({0, 0}, 0));
+}
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Image, BilerpV4Order) {
+    auto bf = [](uint32_t h) {
+        float f;
+        std::memcpy(&f, &h, sizeof(f));
+        return f;
+    };
+    auto fb = [](float f) {
+        uint32_t h;
+        std::memcpy(&h, &f, sizeof(h));
+        return h;
+    };
+    Point2f uv(bf(0x3f1c84a8u), bf(0x3ef70e00u));
+    pstd::vector<float> px = {bf(0x3f7b74c6u), bf(0x3f7b74c6u), bf(0x3f3ce7b5u),
+                              bf(0x3f391a26u)};
+    Image im(px, {2, 2}, {"Y"});
+    EXPECT_EQ(fb(im.BilerpChannel(uv, 0, WrapMode::Clamp)), 0x3f5d1686u);
+
+    pstd::vector<float> px3 = {
+        bf(0x3f7b74c6u), bf(0x3f3ce7b5u), bf(0x3f391a26u),
+        bf(0x3f7b74c6u), bf(0x3f391a26u), bf(0x3f7b74c6u),
+        bf(0x3f3ce7b5u), bf(0x3f7b74c6u), bf(0x3f391a26u),
+        bf(0x3f391a26u), bf(0x3f3ce7b5u), bf(0x3f7b74c6u),
+    };
+    Image im3(px3, {2, 2}, {"R", "G", "B"});
+    ImageChannelValues rgb = im3.Bilerp(uv, WrapMode::Clamp);
+    EXPECT_EQ(fb(rgb[0]), 0x3f5d1686u);
+    EXPECT_EQ(fb(rgb[1]), 0x3f437f98u);
+    EXPECT_EQ(fb(rgb[2]), 0x3f69100eu);
+    auto bgr = im3.GetChannelDesc({"B", "G", "R"});
+    auto reversed = im3.Bilerp(uv, bgr, WrapMode::Clamp);
+    for (int c = 0; c < 3; ++c)
+        EXPECT_EQ(rgb[c], reversed[2 - c]);
+}
+#endif
+
+TEST(MIPMap, DisplacementBilinearOrder) {
+    // Geometry uses v4 BilerpChannel order even for an EWA texture with
+    // zero derivatives. Rounding a displacement changes adjacent normals.
+    for (auto filter : {FilterFunction::EWA, FilterFunction::Bilinear,
+                        FilterFunction::Trilinear, FilterFunction::Point}) {
+        pstd::vector<uint8_t> pixels = {21, 141, 202, 106};
+        Image image(pixels, {2, 2}, {"Y"}, ColorEncoding::sRGB);
+        MIPMapFilterOptions opts;
+        opts.filter = filter;
+        MIPMap mip(std::move(image), RGBColorSpace::sRGB, WrapMode::Repeat, Allocator(),
+                   opts);
+        Point2f st(0.5f, 0.453125f);
+        Vector2f zero(0, 0), dx(2, 0), dy(0, 2);
+        const Image &level = mip.GetLevel(0);
+        Float expected = 0.296875f * level.GetChannel({0, 0}, 0) +
+                         0.296875f * level.GetChannel({1, 0}, 0) +
+                         0.203125f * level.GetChannel({0, 1}, 0) +
+                         0.203125f * level.GetChannel({1, 1}, 0);
+        if (filter == FilterFunction::Point)
+            expected = level.GetChannel({1, 0}, 0);
+        EXPECT_EQ(mip.Filter<Float>(st, zero, zero), expected);
+        EXPECT_EQ(mip.Filter<Float>(st, dx, dy), mip.GetLevel(1).GetChannel({0, 0}, 0));
+    }
+}
+
+TEST(MIPMap, ScalarTextureBilinearOrder) {
+    pstd::vector<uint8_t> pixels;
+    for (int i = 0; i < 48; ++i)
+        pixels.push_back(uint8_t((i * 37 + 11) % 256));
+    Image image(pixels, {4, 4}, {"R", "G", "B"}, ColorEncoding::sRGB);
+    MIPMapFilterOptions opts;
+    opts.filter = FilterFunction::Bilinear;
+    MIPMap mip(std::move(image), RGBColorSpace::sRGB, WrapMode::Repeat, Allocator(),
+               opts);
+    // A bump map has nonzero derivatives. Width 0.625 selects level 1.
+    const Image &im = mip.GetLevel(1);
+    for (int i = 1; i < 16; ++i) {
+        Float u = Float(i) / 16, v = Float(7) / 16;
+        Point2f st((u + 0.5f) / 2, (v + 0.5f) / 2);
+        Float sum = 0;
+        for (int c = 0; c < 3; ++c)
+            sum += (1 - u) * (1 - v) * im.GetChannel({0, 0}, c) +
+                   u * (1 - v) * im.GetChannel({1, 0}, c) +
+                   (1 - u) * v * im.GetChannel({0, 1}, c) +
+                   u * v * im.GetChannel({1, 1}, c);
+        EXPECT_EQ(mip.Filter<Float>(st, {0.3125f, 0}, {0, 0.1f}), sum / 3);
+    }
+}
+
+TEST(ImageIO, RawDwaChunk) {
+    const std::string path = inTestDir("raw-dwa.exr");
+    ASSERT_FALSE(FileExists(path));
+    for (auto format : {PixelFormat::Half, PixelFormat::Float}) {
+        Image image(format, {1, 1}, {"Y"});
+        image.SetChannel({0, 0}, 0, .625f);
+        ASSERT_TRUE(image.Write(path));
+        std::string data = ReadFileContents(path);
+        // A single texel cannot shrink, so the one scanline chunk is raw.
+        // Change only the header attribute (name, type, 32-bit length, value).
+        size_t attr = data.find("compression");
+        ASSERT_NE(std::string::npos, attr);
+        size_t value = attr + 2 * sizeof("compression") + sizeof(uint32_t);
+        ASSERT_LT(value, data.size());
+        for (int mode : {8, 9}) {  // DWAA, DWAB
+            data[value] = char(mode);
+            ASSERT_TRUE(WriteFileContents(path, data));
+            auto read = Image::Read(path);
+            EXPECT_EQ(.625f, read.image.GetChannel({0, 0}, 0));
+        }
+        EXPECT_TRUE(RemoveFile(path));
+    }
+}
+
+TEST(ImageIO, DwaIdctOrder) {
+    // OpenEXR 3.1.5, DWAA, a single 8x8 tile, FLOAT Y channel (nonlinear).
+    // Y(x, y) = (155 + 10*x + 8*y + 6*x*y) / 512. Both inverse DCT
+    // passes affect rounding to half at (5, 6) before conversion to linear.
+    static constexpr char bytes[] =
+        "v/1\001\002\002\0\0channels\0chlist\0\023\0\0\0Y\0\002\0\0\0\0\0\0\0\001\0\0\0"
+        "\001\0\0\0\0compression\0compression\0\001\0\0\0\010dataWindow\0box2i\0\020\0"
+        "\0\0\0\0\0\0\0\0\0\0\007\0\0\0\007\0\0\0displayWindow\0box2i\0\020\0\0\0\0\0\0"
+        "\0\0\0\0\0\007\0\0\0\007\0\0\0lineOrder\0lineOrder\0\001\0\0\0\0pixelAspectRat"
+        "io\0float\0\004\0\0\0\0\0\200?screenWindowCenter\0v2f\0\010\0\0\0\0\0\0\0\0\0"
+        "\0\0screenWindowWidth\0float\0\004\0\0\0\0\0\200?tiles\0tiledesc\0\011\0\0\0"
+        "\010\0\0\0\010\0\0\0\0\09\001\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\250"
+        "\0\0\0\002\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0@\0\0\0\0\0\0\0\012\0"
+        "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\037\0\0\0\0\0\0\0"
+        "\001\0\0\0\0\0\0\0\001\0\0\0\0\0\0\0\006\0Y\0\004\002x\332\213\330\371cG\303"
+        "\212\004c\207\225\007\3264\250:\250&\254aX\300\240\316\300\0\304\013\031\2261"
+        "\3101H\0\241,\303R\206\031\014\012@Q\011 V\0\262\027\260\375\007\252\373\017\0"
+        "t\316\020\371x^\223^\015\0\0\343\0\307";
+    const std::string path = inTestDir("dwa-idct.exr");
+    ASSERT_FALSE(FileExists(path));
+    ASSERT_TRUE(WriteFileContents(path, std::string(bytes, sizeof(bytes) - 1)));
+    auto read = Image::Read(path);
+    EXPECT_TRUE(RemoveFile(path));
+    EXPECT_EQ(0x1.b1p-1f, read.image.GetChannel({5, 6}, 0));
+}
+
+TEST(ImageIO, TexturePNGSourceAlpha) {
+    const std::string path = inTestDir("texture-source-alpha.png");
+    ASSERT_FALSE(FileExists(path));
+    for (auto type : {LCT_GREY, LCT_RGB, LCT_GREY_ALPHA, LCT_RGBA}) {
+        // A 16-bit key can distinguish two values that round to the same half.
+        // Likewise alpha 65534 rounds to opaque but still selects the scalar channel.
+        LodePNGState state;
+        lodepng_state_init(&state);
+        state.encoder.auto_convert = 0;
+        auto &color = state.info_png.color;
+        color = lodepng_color_mode_make(type, 16);
+        bool keyed = !lodepng_is_alpha_type(&color);
+        color.key_defined = keyed;
+        color.key_r = color.key_g = color.key_b = 65535;
+        state.info_raw = color;
+        int nc = lodepng_get_channels(&color);
+        unsigned char pixels[16];
+        std::fill_n(pixels, 4 * nc, 255);
+        pixels[4 * nc - 1] = 254;
+        unsigned char *png = nullptr;
+        size_t size = 0;
+        unsigned error = lodepng_encode(&png, &size, pixels, 2, 1, &state);
+        lodepng_state_cleanup(&state);
+        ASSERT_EQ(0, error);
+        std::string contents(png, png + size);
+        free(png);
+        ASSERT_TRUE(WriteFileContents(path, contents));
+        Image image = Image::ReadTexture(path, Allocator(), ColorEncoding::Linear).image;
+        EXPECT_TRUE(RemoveFile(path));
+        int alpha = type == LCT_GREY || type == LCT_GREY_ALPHA ? 1 : 3;
+        ASSERT_EQ(alpha + 1, image.NChannels());
+        EXPECT_EQ(image.GetChannel({0, 0}, alpha), keyed ? 0 : 1);
+        EXPECT_EQ(image.GetChannel({1, 0}, alpha), 1);
+    }
+}

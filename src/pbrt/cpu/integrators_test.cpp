@@ -892,6 +892,121 @@ Shape "trianglemesh" "point3 P" [-1 -1 1  1 -1 1  1 1 1  -1 1 1]
         }
 }
 
+TEST(Wavefront, Skin1ProbeAndExit) {
+    // The key light is behind the principal part of the visible hemisphere.
+    // The CPU reference includes the BSSRDF probe, the randomly selected
+    // exit point and the direct and indirect contributions at that point.
+    const std::string scene = R"(
+Integrator "volpath" "integer maxdepth" 5
+Sampler "zsobol" "integer pixelsamples" 128
+PixelFilter "box" "float xradius" 0.5 "float yradius" 0.5
+Film "rgb" "integer xresolution" 64 "integer yresolution" 64 "string filename" "$OUT$"
+LookAt 0 0 -3.0  0 0 0  0 1 0
+Camera "perspective" "float fov" 45
+WorldBegin
+LightSource "infinite" "rgb L" [ 0.15 0.15 0.18 ]
+AttributeBegin
+  AreaLightSource "diffuse" "rgb L" [ 25 23 20 ]
+  Material "diffuse" "rgb reflectance" [ 0 0 0 ]
+  Shape "trianglemesh"
+    "point3 P" [ 1.6 1.5 -1.5  2.6 1.5 -1.5  2.6 2.5 -0.5  1.6 2.5 -0.5 ]
+    "integer indices" [ 0 1 2  0 2 3 ]
+AttributeEnd
+AttributeBegin
+  Material "subsurface" "string name" "Skin1" "float scale" 1.0 "float eta" 1.33 "float roughness" 0.05
+  Shape "sphere" "float radius" 1.0
+AttributeEnd
+)";
+    Image image = RenderTestScene(scene, inTestDir("skin1-probe.exr"), true);
+    ASSERT_EQ(Point2i(64, 64), image.Resolution());
+    auto rgb = image.GetChannelDesc({"R", "G", "B"});
+    ASSERT_EQ(3, rgb.size());
+    auto mean = image.Average(rgb);
+    const double expected[] = {.114796, .103854, .105334};
+    for (int c = 0; c < 3; ++c)
+        EXPECT_NEAR(expected[c], mean[c], .01 * expected[c]);
+}
+
+TEST(Wavefront, MultipleInfiniteLightsAndGBuffer) {
+    const std::string scene = R"(
+Integrator "volpath" "integer maxdepth" 4 "bool regularize" true
+Sampler "zsobol" "integer pixelsamples" 128
+PixelFilter "box" "float xradius" 0.5 "float yradius" 0.5
+Film "gbuffer" "integer xresolution" 64 "integer yresolution" 64 "string filename" "$OUT$"
+LookAt 0 0 -3.5  0 0 0  0 1 0
+Camera "perspective" "float fov" 45
+WorldBegin
+LightSource "infinite" "rgb L" [ 0.8 0.3 0.2 ]
+LightSource "infinite" "rgb L" [ 0.2 0.6 0.9 ]
+AttributeBegin
+  Material "diffuse" "rgb reflectance" [ 0.65 0.65 0.65 ]
+  Shape "sphere" "float radius" 0.9
+AttributeEnd
+)";
+    Image image = RenderTestScene(scene, inTestDir("multi-env-gbuffer.exr"), true);
+    ASSERT_EQ(Point2i(64, 64), image.Resolution());
+    auto rgb = image.GetChannelDesc({"R", "G", "B"});
+    auto albedo = image.GetChannelDesc({"Albedo.R", "Albedo.G", "Albedo.B"});
+    ASSERT_EQ(3, rgb.size());
+    ASSERT_EQ(3, albedo.size());
+    auto radiance = image.Average(rgb);
+    auto reflectance = image.Average(albedo);
+    const double expected[] = {.885984, .797305, .975047};
+    const double surface[] = {.210685, .210693, .210762};
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(expected[c], radiance[c], .01 * expected[c]);
+        EXPECT_NEAR(surface[c], reflectance[c], .01 * surface[c]);
+    }
+    // The background contributes radiance, but no surface reflectance.
+    EXPECT_EQ(0, image.GetChannels({0, 0}, albedo).MaxValue());
+    EXPECT_GT(image.GetChannels({0, 0}, rgb).Average(), 0);
+    EXPECT_GT(image.GetChannels({32, 32}, albedo).Average(), .5f);
+}
+
+TEST(VolPath, Skin1ScaleAffectsOnlySubsurfaceTransport) {
+    auto render = [](const char *integrator, int scale) {
+        std::string scene = StringPrintf(R"(
+Integrator "%s" "integer maxdepth" 5
+Sampler "zsobol" "integer pixelsamples" 128
+PixelFilter "box" "float xradius" 0.5 "float yradius" 0.5
+Film "rgb" "integer xresolution" 40 "integer yresolution" 40 "string filename" "$OUT$"
+LookAt 0 0 -3.2   0 0 0   0 1 0
+Camera "perspective" "float fov" 42
+WorldBegin
+  AttributeBegin
+    AreaLightSource "diffuse" "rgb L" [ 18 18 18 ] "bool twosided" true
+    Material "diffuse" "rgb reflectance" [ 0 0 0 ]
+    Translate 2.2 1.2 1.0
+    Shape "sphere" "float radius" 0.6
+  AttributeEnd
+  LightSource "distant" "point3 from" [ -2 1 -1 ] "point3 to" [ 0 0 0 ] "rgb L" [ 1.6 1.6 1.6 ]
+  AttributeBegin
+    Material "subsurface" "string name" "Skin1" "float scale" %d "float eta" 1.33 "float roughness" 0.05
+    Shape "sphere" "float radius" 1.0
+  AttributeEnd
+)", integrator, scale);
+        return RenderTestScene(scene, inTestDir("skin1-scale.exr"), false);
+    };
+    // A surface-only path sees the identical dielectric interface.
+    Image thin = render("path", 1), thick = render("path", 10);
+    ASSERT_EQ(Point2i(40, 40), thin.Resolution());
+    ASSERT_EQ(thin.Resolution(), thick.Resolution());
+    auto rgb = thin.GetChannelDesc({"R", "G", "B"});
+    ASSERT_EQ(3, rgb.size());
+    EXPECT_EQ(0, thin.MSE(rgb, thick).MaxValue());
+    Image a = render("volpath", 1), b = render("volpath", 10);
+    ASSERT_EQ(thin.Resolution(), a.Resolution());
+    ASSERT_EQ(thin.Resolution(), b.Resolution());
+    auto x = a.Average(rgb), y = b.Average(rgb);
+    EXPECT_GT(y[0], y[1]);
+    EXPECT_GT(y[1], y[2]);
+    EXPECT_GT(y[2], .01f);
+    Float delta = 0;
+    for (int c = 0; c < 3; ++c)
+        delta += std::abs(x[c] - y[c]);
+    EXPECT_GT(delta, .01f * (y[0] + y[1] + y[2]));
+}
+
 TEST(Wavefront, ShadowWithoutSurfaces) {
     // Scattering generates shadow rays even when there is no aggregate.
     const std::string source = R"(
