@@ -314,3 +314,67 @@ TEST(sRGB, Conversion) {
             << StringPrintf("i = %d -> linear %f -> srgb %f", i, x, y);
     }
 }
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(RGBColorSpace, FogSpectra) {
+    const RGB colors[] = {{.15f, .10f, .05f}, {.10f, .15f, .20f}};
+    const int wavelength[] = {365, 410, 608, 710};
+    const float expected[][4] = {
+        {0.0278721489f, 0.03983360529f, 0.1331357062f, 0.1658870727f},
+        {0.2294083089f, 0.2127260417f, 0.1170311496f, 0.073500745f},
+    };
+    for (int j = 0; j < 2; ++j) {
+        RGBUnboundedSpectrum spec(*RGBColorSpace::sRGB, colors[j]);
+        DenselySampledSpectrum dense(&spec);
+        for (int i = 0; i < 4; ++i) {
+            EXPECT_EQ(expected[j][i], dense(wavelength[i]));
+            EXPECT_EQ(expected[j][i], spec(wavelength[i]));
+        }
+    }
+}
+#endif
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(RGBColorSpace, FloorReflectance) {
+    SampledWavelengths w = SampledWavelengths::SampleUniform(.5f);
+    w[0] = 443.08682f;
+    w[1] = 469.13367f;
+    w[2] = 464.40857f;
+    w[3] = 500.f;
+    RGBAlbedoSpectrum floor(*RGBColorSpace::sRGB, RGB(.6f, .65f, .7f));
+    SampledSpectrum sampled = floor.Sample(w);
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(sampled[i], floor(w[i]));
+    EXPECT_EQ(sampled[0], .69918745756f);
+    EXPECT_EQ(sampled[1], .68665987253f);
+    EXPECT_EQ(sampled[2], .68894785643f);
+}
+#endif
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(RGBColorSpace, RGBTableInterpolation) {
+    // CPU reference: three unequal components, equal G/B maxima, and offsets
+    // where multiplying by a precomputed reciprocal changes the lookup.
+    auto check = [](RGB rgb, float c0, float c1, float c2) {
+        auto p = RGBColorSpace::sRGB->ToRGBCoeffs(rgb);
+        RGBSigmoidPolynomial ref(c0, c1, c2);
+        for (int lambda = Lambda_min; lambda <= Lambda_max; ++lambda)
+            EXPECT_EQ(ref(lambda), p(lambda));
+    };
+    check({.6f, .65f, .7f}, 4.067419468e-7f, -.001596300979f, 1.0617733f);
+    check({.8f, .2f, .1f}, 6.999916513e-5f, -.06491583586f, 13.85800648f);
+    check({.2f, .65f, .65f}, -6.198007031e-5f, .06150522083f, -14.8211689f);
+    check({.93f, .51f, .47f}, 6.548712554e-5f, -.06423287839f, 15.60063934f);
+}
+#endif
+
+#ifdef PBRT_FLOAT_AS_DOUBLE
+TEST(RGBColorSpace, RGBTableCoordinates) {
+    // Float coefficients, but float coordinates and scale differences in v4.
+    auto p = RGBColorSpace::sRGB->ToRGBCoeffs(RGB(.6f, .65f, .7f));
+    RGBSigmoidPolynomial ref(4.0673048030033817e-07, -0.0015962886834243685,
+                             1.061770000109487);
+    for (int lambda = Lambda_min; lambda <= Lambda_max; ++lambda)
+        EXPECT_EQ(ref(lambda), p(lambda));
+}
+#endif

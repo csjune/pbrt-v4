@@ -668,3 +668,38 @@ TEST(OctahedralVector, EncodeDecode) {
         EXPECT_LT(std::abs(1 - Dot(v2, v)), .001f);
     }
 }
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Frame, FromLocalV4Order) {
+    auto bf = [](uint32_t h) {
+        float f;
+        std::memcpy(&f, &h, sizeof(f));
+        return f;
+    };
+    auto fb = [](float f) {
+        uint32_t h;
+        std::memcpy(&h, &f, sizeof(h));
+        return h;
+    };
+    Frame fr(Vector3f(bf(0x3ef025b4u), bf(0x3f6217f6u), 0.f),
+             Vector3f(bf(0x3ef45bf3u), bf(0xbe81c62cu), bf(0x3f5766cau)),
+             Vector3f(bf(0x3f3e3ce9u), bf(0xbeca1018u), bf(0xbf0a5740u)));
+    Vector3f v(bf(0x3f6f9818u), bf(0xbe9ef25cu), bf(0xbf248d04u));
+    Vector3f w = fr.FromLocal(v);
+    EXPECT_EQ(fb(w.x), 0xbe3f5398u);
+    EXPECT_EQ(fb(w.y), 0x3f945826u);
+    EXPECT_EQ(fb(w.z), 0x3db06b54u);
+}
+#endif
+
+TEST(Bounds3, ExtremeBoundingSphere) {
+    Float large = sizeof(Float) == 4 ? Float(0x1p80) : Float(0x1p560);
+    for (Float s : {Float(1), large, 1 / large}) {
+        Bounds3f bounds({-3 * s, -4 * s, 0}, {3 * s, 4 * s, 0});
+        Point3f center;
+        Float radius;
+        bounds.BoundingSphere(&center, &radius);
+        EXPECT_EQ(Point3f(0, 0, 0), center);
+        EXPECT_EQ(5, radius / s);
+    }
+}

@@ -118,3 +118,19 @@ TEST(Filter, Integral) {
     for (Filter f : makeFilters(Vector2f(3.4, 2.5)))
         EXPECT_TRUE(approxEqual(f.Integral(), integrateFilter(f))) << f;
 }
+
+TEST(Filter, GaussianRasterSample) {
+    // v4 CPU with MPFR-rounded exponentials and contraction disabled.
+    // Both the 48 x 48 grid and the inverse CDF affect this sample.
+    GaussianFilter g(Vector2f(1.5f, 1.5f));
+    auto s = g.Sample(Point2f(75.5f / 256, 218.5f / 256));
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    EXPECT_EQ(s.p.x, -0.26444871402216175);
+    EXPECT_EQ(s.p.y, 0.51370370302134916);
+    EXPECT_EQ(s.weight, 0.94230969887518512);
+#else
+    EXPECT_EQ(s.p.x, -0.264448643f);
+    EXPECT_EQ(s.p.y, 0.513703585f);
+    EXPECT_EQ(s.weight, 0.942309797f);
+#endif
+}

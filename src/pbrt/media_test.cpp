@@ -3,6 +3,9 @@
 // SPDX: Apache-2.0
 
 #include <gtest/gtest.h>
+#include <cstring>
+#include <pbrt/shapes.h>
+#include <pbrt/lights.h>
 
 #include <pbrt/pbrt.h>
 
@@ -488,5 +491,243 @@ TEST(Majorant, ExtremeDirectionLengths) {
         EXPECT_EQ(FastExp(Float(-1)), tr[0]);
         SampleT_maj(ray, 1, .5f, rng, lambda, visit);
         EXPECT_EQ(1, samples);
+    }
+}
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Majorant, ScatterPosition) {
+    // Real primary rays from fog_neutral. The shadow RNG hashes all three
+    // components, so even a one-bit change must be detected here.
+    ConstantSpectrum absorption(.1f), scattering(.15f), black(0);
+    HomogeneousMedium fog(&absorption, &scattering, 1, &black, 0, 0, Allocator());
+    RNG rng;
+    auto check = [&](Vector3f d, Float u, Point3f expected) {
+        bool hit = false;
+        SampleT_maj(Ray(Point3f(0, 0, 0), d, 0, &fog), Infinity, u, rng,
+                    SampledWavelengths::SampleVisible(.5f),
+                    [&](Point3f p, MediumProperties, SampledSpectrum, SampledSpectrum) {
+                        hit = true;
+                        EXPECT_EQ(expected, p);
+                        return false;
+                    });
+        EXPECT_TRUE(hit);
+    };
+    check({-.17148483f, -.4331907f, .8848382f}, .89239603f,
+          {-1.5291632f, -3.8628447f, 7.8902726f});
+    check({-.4130139f, -.38155666f, .82694256f}, .90060216f,
+          {-3.81397676468f, -3.5234849453f, 7.63640117645f});
+    check({-.35857248f, -.36075738f, .8609761f}, .8189316f,
+          {-2.45103001595f, -2.46596503258f, 5.88522100449f});
+}
+#endif
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Majorant, GridBoundaryAndRayInverse) {
+    // Camera ray starting at render-space origin under Translate(0,-1.6,5)^-1
+    // gets conservative translation rounding error (+|mInv[i][3]|, ISS-49),
+    // advancing rayMed.o strictly into voxel (7, 6, 1) with no zero-length segment.
+    Transform renderFromMedium = Translate(Vector3f(0.f, -1.6f, 5.f));
+    Vector3f rd(-0.421390265f, 0.343649507f, 0.839246869f);
+    Float tMax = 100.f;
+    Ray rayMed = renderFromMedium.ApplyInverse(Ray(Point3f(0, 0, 0), rd), &tMax);
+#ifndef PBRT_FLOAT_AS_DOUBLE
+    EXPECT_NEAR(rayMed.o.x, -5.57689305e-7f, 1e-12f);
+    EXPECT_NEAR(rayMed.o.y, 1.60000050f, 1e-7f);
+    EXPECT_NEAR(rayMed.o.z, -4.99999905f, 1e-6f);
+    EXPECT_EQ(tMax, 100.f);
+#else
+    EXPECT_NEAR(rayMed.o.x, 0.0, 1e-12);
+    EXPECT_NEAR(rayMed.o.y, 1.6, 1e-12);
+    EXPECT_NEAR(rayMed.o.z, -5.0, 1e-12);
+    EXPECT_NEAR(tMax, 100.0, 1e-12);
+#endif
+
+    ConstantSpectrum absorption(.1f), scattering(.15f), black(0);
+    Float dens[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+    SampledGrid<Float> dGrid(dens, 2, 2, 2, Allocator());
+    SampledGrid<Float> leGrid({1.f}, 1, 1, 1, Allocator());
+    GridMedium grid(Bounds3f(Point3f(-5, -1, -6), Point3f(5, 5, 3)), renderFromMedium,
+                    &absorption, &scattering, 1.f, 0.f, std::move(dGrid), {}, 1.f, 0.f,
+                    &black, std::move(leGrid), Allocator());
+
+    SampledWavelengths lambda = SampledWavelengths::SampleVisible(.5f);
+    DDAMajorantIterator iter = grid.SampleRay(Ray(Point3f(0, 0, 0), rd), 100.f, lambda);
+    auto s0 = iter.Next();
+    auto s1 = iter.Next();
+    auto s2 = iter.Next();
+    ASSERT_TRUE(s0 && s1 && s2);
+#ifndef PBRT_FLOAT_AS_DOUBLE
+    EXPECT_EQ(s0->tMin, 0.f);
+    EXPECT_EQ(s0->tMax, 0.0727474317f);
+    EXPECT_EQ(s1->tMin, 0.0727474317f);
+    EXPECT_EQ(s1->tMax, 0.148941949f);
+    EXPECT_EQ(s2->tMin, 0.148941949f);
+    EXPECT_EQ(s2->tMax, 0.819185734f);
+#else
+    EXPECT_EQ(s0->tMin, 0.0);
+    EXPECT_NEAR(s0->tMax, 0.0727489889, 1e-5);
+    EXPECT_EQ(s1->tMin, s0->tMax);
+    EXPECT_NEAR(s1->tMax, 0.148943067, 1e-5);
+    EXPECT_EQ(s2->tMin, s1->tMax);
+    EXPECT_NEAR(s2->tMax, 0.819187, 1e-4);
+#endif
+
+    // Without the spurious zero-length boundary segment, the first collision
+    // uses u=0.01f directly in segment 0 (-ln(0.99)/0.25 ~ 0.040201f).
+    RNG rng(0, 1);
+    Float hitT = -1.f;
+    SampleT_maj(Ray(Point3f(0, 0, 0), rd, 0, &grid), 100.f, 0.01f, rng, lambda,
+                [&](Point3f p, MediumProperties, SampledSpectrum, SampledSpectrum) {
+                    hitT = Length(Vector3f(p));
+                    return false;
+                });
+#ifndef PBRT_FLOAT_AS_DOUBLE
+    EXPECT_GT(hitT, 0.039f);
+    EXPECT_LT(hitT, 0.042f);
+#else
+    EXPECT_GT(hitT, 0.0);
+    EXPECT_LT(hitT, 100.0);
+#endif
+}
+#endif
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Majorant, DiskEqualAreaAndNanoVDBParity) {
+    // 1. v4 rounds the product before adding the disk ray origin.
+    Transform id;
+    Disk disk(&id, &id, false, 0.f, 1000.f, 0.f, 360.f);
+    Ray diskRay(Point3f(0.f, 170.f, 50.f),
+                Vector3f(BitsToFloat(0x3e54e296u), BitsToFloat(0xbf63e0b8u),
+                         BitsToFloat(0xbecf9b7cu)));
+    auto di = disk.BasicIntersect(diskRay, Infinity);
+    ASSERT_TRUE(di.has_value());
+    EXPECT_EQ(FloatToBits(di->tHit), 0x42f69e90u);
+    EXPECT_EQ(FloatToBits(di->pObj.y), 0x4270f1d4u);
+    SurfaceInteraction dsi = disk.InteractionFromIntersection(*di, -diskRay.d, 0.f);
+    EXPECT_EQ(FloatToBits(dsi.dpdu.x), 0xc3bd3cccu);
+
+    // 2. v4 rounds the square before subtracting it from 1 or 2.
+    Vector3f ea0 = EqualAreaSquareToSphere(
+        Point2f(BitsToFloat(0x3b808000u), BitsToFloat(0x3f101000u)));
+    EXPECT_EQ(FloatToBits(ea0.x), 0xbf799e9fu);
+    EXPECT_EQ(FloatToBits(ea0.y), 0x3c5f1292u);
+    EXPECT_EQ(FloatToBits(ea0.z), 0xbe62c3d0u);
+    Vector3f ea1 = EqualAreaSquareToSphere(
+        Point2f(BitsToFloat(0x3effb535u), BitsToFloat(0x3f0faf57u)));
+    EXPECT_EQ(FloatToBits(ea1.z), 0x3f7c1584u);
+
+    // 3. NanoVDBMedium::SampleT_maj must compute exact FastExp T_maj rather
+    //    than passing T_maj == 1 from an achromatic shortcut.
+    nanovdb::GridBuilder<float> builder(0.f);
+    builder.setGridClass(nanovdb::GridClass::FogVolume);
+    auto acc = builder.getAccessor();
+    for (int z = 0; z < 4; ++z)
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                acc.setValue(nanovdb::Coord(x, y, z), 2.f);
+    auto handle = builder.getHandle<nanovdb::AbsDiff, NanoVDBBuffer>(
+        1.0, nanovdb::Vec3d(0, 0, 0), "density");
+    ConstantSpectrum sa(1.f), ss(1.f);
+    NanoVDBMedium nvdb(Transform(), &sa, &ss, 1.f, 0.f, std::move(handle), {},
+                       0.f, 0.f, 1.f, Allocator());
+    SampledWavelengths lambda = SampledWavelengths::SampleVisible(.5f);
+    RNG rng(1, 2);
+    Float seenTmaj = 1.f;
+    bool hit = false;
+    SampleT_maj(Ray(Point3f(-1.f, 1.5f, 1.5f), Vector3f(1.f, 0.f, 0.f), 0.f, &nvdb),
+                10.f, 0.5f, rng, lambda,
+                [&](Point3f, MediumProperties, SampledSpectrum, SampledSpectrum T_maj) {
+                    hit = true;
+                    seenTmaj = T_maj[0];
+                    return false;
+                });
+    ASSERT_TRUE(hit);
+    EXPECT_LT(seenTmaj, 0.99f);
+
+    // 4. Match the rounded endpoint used for transmittance in v4.
+    ConstantSpectrum white(1.f);
+    UniformInfiniteLight uinf(Transform(), &white, 1.f);
+    uinf.Preprocess(Bounds3f(Point3f(-1000.5f, 0.f, 0.f), Point3f(1000.5f, 0.f, 0.f)));
+    auto uls = uinf.SampleLi(LightSampleContext(Point3fi(Point3f(3.f / 16384.f, 0.f, 0.f)),
+                                                Normal3f(), Normal3f()),
+                             Point2f(0.25f, 0.125f), lambda, false);
+    ASSERT_TRUE(uls.has_value());
+    EXPECT_EQ(FloatToBits(uls->pLight.p().x), 0x44992b70u);
+}
+#endif
+
+TEST(NanoVDBMedium, MajorantIncludesInactiveValuesAndMissingTiles) {
+    nanovdb::GridBuilder<float> builder(.125f);
+    builder.setGridClass(nanovdb::GridClass::FogVolume);
+    auto edit = builder.getAccessor();
+    edit.setValue(nanovdb::Coord(-4096, 0, 0), 1.f);
+    edit.setValue(nanovdb::Coord(-2048, 32, 32), 1.f);
+    edit.setValue(nanovdb::Coord(8191, 63, 63), 1.f);
+    auto handle = builder.getHandle<nanovdb::AbsDiff, NanoVDBBuffer>(
+        1, nanovdb::Vec3d(0, 0, 0), "density");
+
+    // The sampler reads stored values regardless of the active mask. This
+    // voxel is outside the leaf's active bounds but inside the grid bounds.
+    auto &tree = handle.grid<float>()->tree();
+    nanovdb::Coord ijk(-2044, 32, 32);
+    auto *leaves = tree.getFirstNode<0>();
+    for (uint32_t i = 0; i < tree.nodeCount(0); ++i)
+        if (leaves[i].origin() == nanovdb::Coord(-2048, 32, 32))
+            leaves[i].setValueOnly(ijk, 7.f);
+    ASSERT_EQ(tree.getValue(ijk), 7.f);
+    EXPECT_FALSE(tree.isActive(ijk));
+
+    ConstantSpectrum one(1);
+    NanoVDBMedium volume(Transform(), &one, &one, 1, 0, std::move(handle), {}, 0, 0, 1,
+                         Allocator());
+    auto lambda = SampledWavelengths::SampleVisible(.5f);
+    auto check = [&](Float x, Float expected) {
+        Point3f p(x, 32, 32);
+        EXPECT_EQ(volume.SamplePoint(p, lambda).sigma_a, SampledSpectrum(expected));
+        Ray ray(p, Vector3f(1, 0, 0), 0, &volume);
+        auto iter = volume.SampleRay(ray, 1, lambda);
+        auto seg = iter.Next();
+        ASSERT_TRUE(seg.has_value());
+        EXPECT_EQ(seg->sigma_maj[0], 2 * expected);
+    };
+    check(-2044, 7);
+    check(-512, .125f);  // Constant tile within a stored root child.
+    check(1024, .125f);  // Missing root tile between the two stored tiles.
+}
+
+namespace {
+
+template <typename F>
+nanovdb::GridHandle<NanoVDBBuffer> MakeDenseTestGrid(int n, double spacing, F density) {
+    nanovdb::GridBuilder<float> builder(0.f);
+    builder.setGridClass(nanovdb::GridClass::FogVolume);
+    auto edit = builder.getAccessor();
+    for (int z = 0; z < n; ++z)
+        for (int y = 0; y < n; ++y)
+            for (int x = 0; x < n; ++x)
+                edit.setValue(nanovdb::Coord(x, y, z), density(x, y, z));
+    return builder.getHandle<nanovdb::AbsDiff, NanoVDBBuffer>(
+        spacing, nanovdb::Vec3d(0, 0, 0), "density");
+}
+
+}  // namespace
+
+TEST(NanoVDBMedium, LeafCrossingPreservesSpectrum) {
+    auto handle = MakeDenseTestGrid(16, 1, [](int x, int, int) {
+        return x < 8 ? .1f : .4f;
+    });
+    ConstantSpectrum sa(.2f), ss(.6f);
+    NanoVDBMedium volume(Transform(), &sa, &ss, 1, 0, std::move(handle), {}, 0, 0, 1,
+                         Allocator());
+    auto lambda = SampledWavelengths::SampleVisible(.5f);
+    // The stencil crosses from a leaf filled with .1 to its .4 neighbor.
+    // The volume is spectrally neutral, so every lane has the same value.
+    for (Float x : {6.75f, 7.f, 7.25f, 7.75f, 8.f, 8.125f}) {
+        Float density = Lerp(Clamp(x - 7, Float(0), Float(1)), .1f, .4f);
+        auto mp = volume.SamplePoint({x, 4.5f, 4.5f}, lambda);
+        for (int i = 0; i < NSpectrumSamples; ++i) {
+            EXPECT_NEAR(.2f * density, mp.sigma_a[i], 4 * MachineEpsilon);
+            EXPECT_NEAR(.6f * density, mp.sigma_s[i], 4 * MachineEpsilon);
+        }
     }
 }

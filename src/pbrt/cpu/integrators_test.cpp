@@ -73,38 +73,72 @@ void CheckSceneAverage(const std::string &filename, float expected) {
     EXPECT_NEAR(expected, sum / nPixels, delta);
 }
 
-std::vector<TestScene> GetScenes() {
-    std::vector<TestScene> scenes;
-
+static TestScene DiffuseSphere() {
     Allocator alloc;
     static Transform identity;
-    {
-        // Unit sphere, Kd = 0.5, point light I = 3.1415 at center
-        // -> With GI, should have radiance of 1.
-        Shape sphere = new Sphere(&identity, &identity, true /* reverse orientation */, 1,
-                                  -1, 1, 360);
+    // Unit sphere, Kd = 0.5, point light I = 3.1415 at center
+    // -> With GI, should have radiance of 1.
+    Shape sphere = new Sphere(&identity, &identity, true /* reverse orientation */, 1,
+                              -1, 1, 360);
 
-        static ConstantSpectrum cs(0.5);
-        SpectrumTexture Kd = alloc.new_object<SpectrumConstantTexture>(&cs);
-        // FIXME: here and below, Materials leak...
-        Material material = new DiffuseMaterial(Kd, nullptr, nullptr);
+    static ConstantSpectrum cs(0.5);
+    SpectrumTexture Kd = alloc.new_object<SpectrumConstantTexture>(&cs);
+    // FIXME: here and below, Materials leak...
+    Material material = new DiffuseMaterial(Kd, nullptr, nullptr);
 
-        MediumInterface mediumInterface;
-        std::vector<Primitive> prims;
-        prims.push_back(Primitive(
-            new GeometricPrimitive(sphere, material, nullptr, mediumInterface)));
-        Primitive bvh(new BVHAggregate(std::move(prims)));
+    MediumInterface mediumInterface;
+    std::vector<Primitive> prims;
+    prims.push_back(Primitive(
+        new GeometricPrimitive(sphere, material, nullptr, mediumInterface)));
+    Primitive bvh(new BVHAggregate(std::move(prims)));
 
-        // We have to do this little dance here to make sure the spectrum is
-        // properly normalized (this is usually all handled inside *Light::Create())
-        ConstantSpectrum I(1);
-        Float scale = Pi / SpectrumToPhotometric(&I);
-        std::vector<Light> lights;
-        lights.push_back(new PointLight(identity, MediumInterface(), &I, scale));
+    // We have to do this little dance here to make sure the spectrum is
+    // properly normalized (this is usually all handled inside *Light::Create())
+    ConstantSpectrum I(1);
+    Float scale = Pi / SpectrumToPhotometric(&I);
+    std::vector<Light> lights;
+    lights.push_back(new PointLight(identity, MediumInterface(), &I, scale));
 
-        scenes.push_back({bvh, lights, "Sphere, 1 light, Kd = 0.5", 1.0});
+    return {bvh, lights, "Sphere, 1 light, Kd = 0.5", 1.0};
+}
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(SPPM, PhotonBounceDimensions) {
+    // CPU v4 (explicit left-to-right order): the first bounce draws the
+    // component selector before the direction pair. Depth one has only direct
+    // lighting; depth three observes which visible points receive returning photons.
+    const TestScene scene = DiffuseSphere();
+    const Point2i res(2, 2);
+    BoxFilter filter(Vector2f(.5, .5));
+    const std::string path = inTestDir("sppm-stream.exr");
+    FilmBaseParameters fp(res, Bounds2i(Point2i(0, 0), res), &filter, 1.,
+                          PixelSensor::CreateDefault(), path);
+    RGBFilm film(fp, RGBColorSpace::sRGB);
+    Transform identity;
+    AnimatedTransform t(identity, 0, identity, 1);
+    CameraBaseParameters cbp(CameraTransform(t), &film, nullptr, {}, nullptr);
+    PerspectiveCamera camera(cbp, 45, Bounds2f(Point2f(-1, -1), Point2f(1, 1)), 0., 10.);
+    IndependentSampler sampler(4);
+    const float reference[] = {.82760310f, .86336732f, .77829450f, .86583704f};
+    for (int depth : {1, 3}) {
+        SPPMIntegrator integrator(&camera, &sampler, scene.aggregate, scene.lights,
+                                  256, depth, .8, 0, RGBColorSpace::sRGB);
+        integrator.Render();
+        auto im = Image::Read(path);
+        EXPECT_EQ(0, remove(path.c_str()));
+        for (int y = 0; y < 2; ++y)
+            for (int x = 0; x < 2; ++x)
+                EXPECT_NEAR(depth == 1 ? .47400096f : reference[2 * y + x],
+                            im.image.GetChannel({x, y}, 1), 2e-5f) << depth << ": " << x << "," << y;
     }
+}
+#endif  // !PBRT_FLOAT_AS_DOUBLE
 
+std::vector<TestScene> GetScenes() {
+    std::vector<TestScene> scenes;
+    Allocator alloc;
+    static Transform identity;
+    scenes.push_back(DiffuseSphere());
     {
         // Unit sphere, Kd = 0.5, 4 point lights I = 3.1415/4 at center
         // -> With GI, should have radiance of 1.
@@ -681,6 +715,155 @@ Float CenterAvgG(const Image &img, int r = 2) {
             ++n;
         }
     return n > 0 ? Float(sum / n) : Float(0);
+}
+
+}  // namespace
+
+namespace {
+
+// A convex sphere under a constant environment receives the same incident
+// radiance over its entire upper hemisphere. The central 4x4 pixels lie
+// within the silhouette. The corners sample the environment directly.
+const char *diffuseSphereMaterial =
+    R"(Material "diffuse" "spectrum reflectance" [300 .5 800 .5])";
+
+Image RenderFurnace(const char *integrator, const char *material,
+                    bool wavefront = false) {
+    std::string scene = R"(
+        LookAt 0 0 -3  0 0 0  0 1 0
+        Camera "perspective" "float fov" 90
+        Sampler "independent" "integer pixelsamples" 512
+        Film "rgb" "integer xresolution" 16 "integer yresolution" 16
+             "string filename" "$OUT$" "bool savefp16" false "string sensor" "cie1931"
+        PixelFilter "box"
+        Integrator )";
+    scene += integrator;
+    scene += R"(
+        WorldBegin
+        LightSource "infinite" "spectrum L" [300 1 800 1]
+    )";
+    scene += material;
+    scene += R"(
+        Shape "sphere" "float radius" 1
+    )";
+    return RenderTestScene(scene, inTestDir("sphere-furnace.exr"), wavefront);
+}
+
+TEST(Integrator, DiffuseFurnace) {
+    for (const char *integrator : {
+             R"("randomwalk")", R"("simplepath")",
+             R"("simplepath" "bool samplelights" false)",
+             R"("simplepath" "bool samplebsdf" false)",
+             R"("simplepath" "bool samplelights" false "bool samplebsdf" false)",
+             R"("path" "integer maxdepth" 5)", R"("path" "string lightsampler" "uniform")",
+             R"("volpath")", R"("volpath" "bool regularize" true)",
+             R"("bdpt")", R"("bdpt" "integer maxdepth" 2)"}) {
+        Image image = RenderFurnace(integrator, diffuseSphereMaterial);
+        ASSERT_EQ(Point2i(16, 16), image.Resolution());
+        Float sky = image.GetChannel({0, 0}, 1);
+        ASSERT_GT(sky, 0);
+        EXPECT_NEAR(.5, CenterAvgG(image) / sky, .04) << integrator;
+    }
+}
+
+TEST(Integrator, LightPathDirectEnvironmentAndReflectedRadiance) {
+    Image reference = RenderFurnace(R"("path")", diffuseSphereMaterial);
+    Image image = RenderFurnace(R"("lightpath")", diffuseSphereMaterial);
+    ASSERT_GT(CenterAvgG(reference), 0);
+    EXPECT_NEAR(1, CenterAvgG(image) / CenterAvgG(reference), .1);
+    for (int y : {0, 15})
+        for (int x : {0, 15}) {
+            EXPECT_GT(reference.GetChannel({x, y}, 1), 0);
+            for (int c = 0; c < 3; ++c)
+                EXPECT_EQ(reference.GetChannel({x, y}, c), image.GetChannel({x, y}, c));
+        }
+}
+
+TEST(Integrator, UnoccludedAmbientOcclusion) {
+    Image image = RenderFurnace(R"("ambientocclusion")", R"(Material "diffuse")");
+    EXPECT_NEAR(1, CenterAvgG(image), .05);
+    EXPECT_EQ(0, image.GetChannel({0, 0}, 1));
+}
+
+TEST(Integrator, ScatteringFurnace) {
+    // A nonabsorbing volume in an isotropic light field preserves radiance.
+    const char *homogeneous = R"(
+        MakeNamedMedium "m" "string type" "homogeneous"
+            "spectrum sigma_a" [300 0 800 0] "spectrum sigma_s" [300 2 800 2]
+        MediumInterface "m" "" Material "interface")";
+    const char *cloud = R"(
+        MakeNamedMedium "m" "string type" "cloud"
+            "point3 p0" [-1 -1 -1] "point3 p1" [1 1 1] "float g" .5
+            "spectrum sigma_a" [300 0 800 0] "spectrum sigma_s" [300 2 800 2]
+        MediumInterface "m" "" Material "interface")";
+    const char *grid = R"(
+        MakeNamedMedium "m" "string type" "uniformgrid"
+            "float density" [.2 1 .5 .8] "integer nx" 2 "integer ny" 2 "integer nz" 1
+            "point3 p0" [-1 -1 -1] "point3 p1" [1 1 1] "float g" -.3
+            "spectrum sigma_a" [300 0 800 0] "spectrum sigma_s" [300 2 800 2]
+        MediumInterface "m" "" Material "interface")";
+    for (bool simple : {false, true}) {
+        const char *integrator = simple ? R"("simplevolpath" "integer maxdepth" 100)"
+                                        : R"("volpath" "integer maxdepth" 100)";
+        Image reference = RenderFurnace(integrator, R"(Material "interface")");
+        ASSERT_GT(CenterAvgG(reference), 0);
+        for (const char *medium : {homogeneous, simple ? grid : cloud}) {
+            Image image = RenderFurnace(integrator, medium);
+            EXPECT_NEAR(1, CenterAvgG(image) / CenterAvgG(reference), .04)
+                << integrator << " " << medium;
+        }
+    }
+}
+
+TEST(Integrator, AbsorbingSphereChordTransmittance) {
+    const char *medium = R"(
+        MakeNamedMedium "m" "string type" "homogeneous"
+            "spectrum sigma_a" [300 .5 800 .5] "spectrum sigma_s" [300 0 800 0]
+        MediumInterface "m" "" Material "interface")";
+    Image image = RenderFurnace(R"("volpath")", medium);
+    Image reference = RenderFurnace(R"("volpath")", R"(Material "interface")");
+
+    // Independently integrate exp(-sigma_a * chord length) over the
+    // central 2x2 film pixels. The camera is three radii from the origin.
+    constexpr int n = 200;
+    double expected = 0;
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            double sx = -.125 + .25 * (x + .5) / n, sy = -.125 + .25 * (y + .5) / n;
+            double r2 = sx * sx + sy * sy;
+            double distance2 = 9 * r2 / (1 + r2);
+            expected += std::exp(-std::sqrt(1 - distance2));
+        }
+    ASSERT_GT(CenterAvgG(reference, 1), 0);
+    EXPECT_NEAR(expected / (n * n), CenterAvgG(image, 1) / CenterAvgG(reference, 1), .02);
+}
+
+TEST(Wavefront, FurnaceMaterialAndMedium) {
+    const char *coated =
+        R"(Material "coateddiffuse" "spectrum reflectance" [300 .5 800 .5] "float roughness" .3)";
+    const char *subsurface =
+        R"(Material "subsurface" "spectrum reflectance" [300 .5 800 .5] "float eta" 1)";
+    const char *scattering = R"(
+        MakeNamedMedium "m" "string type" "homogeneous" "float g" .5
+            "spectrum sigma_a" [300 0 800 0] "spectrum sigma_s" [300 2 800 2]
+        MediumInterface "m" "" Material "interface")";
+    const char *integrator = R"("volpath" "integer maxdepth" 100)";
+    for (const char *material : {diffuseSphereMaterial, coated, scattering, subsurface}) {
+        Image image = RenderFurnace(integrator, material, true);
+        Float sky = image.GetChannel({0, 0}, 1);
+        ASSERT_GT(sky, 0);
+        Float ratio = CenterAvgG(image) / sky;
+        if (material == diffuseSphereMaterial || material == scattering)
+            EXPECT_NEAR(material == scattering ? 1 : .5, ratio, .04);
+        else {
+            EXPECT_GT(ratio, .1);
+            EXPECT_LT(ratio, 1.04);
+        }
+        if (material != subsurface) {
+            Image reference = RenderFurnace(integrator, material);
+            EXPECT_NEAR(CenterAvgG(reference), CenterAvgG(image), .02);
+        }
+    }
 }
 
 }  // namespace

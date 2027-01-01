@@ -611,3 +611,201 @@ TEST(ImageInfiniteLight, IlluminanceChannelOrderAndAreaIlluminant) {
     for (const auto &fn : {pUnif, pBgr, pAbgr, pBgrz, pZero, pAces})
         RemoveFile(fn);
 }
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(DiffuseAreaLight, TriangleIncidentDirectionAndAreaFallback) {
+    Transform identity;
+    TriangleMesh mesh(identity, false, {0, 1, 2},
+                      {{-2, 2.4f, 4}, {1, 2.4f, 4}, {1, 2.4f, 6}}, {}, {}, {}, {},
+                      Allocator());
+    auto tris = Triangle::CreateTriangles(&mesh, Allocator());
+    ConstantSpectrum one(1);
+    DiffuseAreaLight light(identity, {}, &one, 1, tris[0], nullptr, {}, nullptr, true);
+    auto lambda = SampledWavelengths::SampleVisible(.5f);
+    // The shading direction is normalized before applying the shadow offset.
+    Point3f p(-1.99531925f, .763685286f, 4.49036169f);
+    auto ls = light.SampleLi(LightSampleContext(p, {}, {}), {.830098391f, .356813461f},
+                             lambda, true);
+    ASSERT_TRUE(ls.has_value());
+    EXPECT_EQ(ls->wi, Vector3f(.806542516f, .578554571f, .121506713f));
+
+    // Below the spherical-area threshold, the same distance enters the PDF.
+    Point3f far(2.11287785f, 2.38192511f, 16.9384594f);
+    auto area = light.SampleLi(LightSampleContext(far, {}, {}), {.832102418f, .547049284f},
+                               lambda, true);
+    ASSERT_TRUE(area.has_value());
+    EXPECT_EQ(area->pdf, 39657.75f);
+}
+#endif
+
+TEST(ImageInfiniteLight, ByteRadiancePreservesDecodedPrecision) {
+    for (auto encoding : {ColorEncoding::Linear, ColorEncoding::sRGB}) {
+        Image image(PixelFormat::U256, {1, 1}, {"R", "G", "B"}, encoding);
+        auto bytes = static_cast<uint8_t *>(image.RawPointer({0, 0}));
+        bytes[0] = 17;
+        bytes[1] = 98;
+        bytes[2] = 143;
+        RGB rgb(image.GetChannel({0, 0}, 0), image.GetChannel({0, 0}, 1),
+                image.GetChannel({0, 0}, 2));
+        auto lambda = SampledWavelengths::SampleUniform(.25f);
+        auto cs = RGBColorSpace::sRGB;
+        SampledSpectrum expected = RGBIlluminantSpectrum(*cs, rgb).Sample(lambda);
+
+        ImageInfiniteLight light(Transform(), std::move(image), cs, 1, "unit", {});
+        light.Preprocess(Bounds3f({-1, 0, 0}, {1, 0, 0}));
+        LightSampleContext ctx(Point3fi(Point3f(0, 0, 0)), {}, {});
+        auto li = light.SampleLi(ctx, {.23f, .35f}, lambda, false);
+        auto le = light.SampleLe({.23f, .35f}, {.5f, .5f}, lambda, .375f);
+        ASSERT_TRUE(bool(li));
+        ASSERT_TRUE(bool(le));
+        auto env = light.Le(Ray({0, 0, 0}, {0, 0, 1}), lambda);
+        auto power = light.Phi(lambda);
+        for (int i = 0; i < NSpectrumSamples; ++i) {
+            EXPECT_EQ(expected[i], li->L[i]);
+            EXPECT_EQ(expected[i], le->L[i]);
+            EXPECT_EQ(expected[i], env[i]);
+            EXPECT_EQ(4 * Pi * Pi * expected[i], power[i]);
+        }
+    }
+}
+
+TEST(ImageInfiniteLight, HalfRadianceKeepsFullCompensatedDensity) {
+    Image image(PixelFormat::Half, {8, 8}, {"R", "G", "B"});
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            for (int c = 0; c < 3; ++c)
+                image.SetChannel({x, y}, c, 1);
+    ImageInfiniteLight light(Transform(), std::move(image), RGBColorSpace::sRGB, 1,
+                             "unit", {});
+    LightSampleContext ctx(Point3fi(Point3f(0, 0, 0)), Normal3f(0, 0, 1), Normal3f(0, 0, 1));
+    auto lambda = SampledWavelengths::SampleUniform(0.25f);
+    for (bool compensated : {false, true}) {
+        auto sample = light.SampleLi(ctx, {.23f, .35f}, lambda, compensated);
+        ASSERT_TRUE(bool(sample));
+        EXPECT_EQ(1 / (4 * Pi), sample->pdf);
+        EXPECT_EQ(sample->pdf, light.PDF_Li(ctx, sample->wi, compensated));
+    }
+}
+
+TEST(RGBAlbedoSpectrum, NeutralSampleMatchesScalarSigmoid) {
+    auto lambda = SampledWavelengths::SampleUniform(0.25f);
+    RGBAlbedoSpectrum spec(*RGBColorSpace::sRGB, RGB(.25f, .25f, .25f));
+    auto sample = spec.Sample(lambda);
+    for (int i = 0; i < NSpectrumSamples; ++i)
+        EXPECT_EQ(spec(lambda[i]), sample[i]);
+}
+
+TEST(PortalImageInfiniteLight, ProjectedSlopesAndDensity) {
+    // A single texel makes SampleLe pass its random coordinates through
+    // unchanged. The portal's local frame agrees with the world axes.
+    Image image(PixelFormat::Float, {1, 1}, {"R", "G", "B"});
+    for (int c = 0; c < 3; ++c)
+        image.SetChannel({0, 0}, c, 1);
+    PortalImageInfiniteLight light(Transform(), std::move(image), RGBColorSpace::sRGB,
+                                   1, "unit",
+                                   {{-2, -2, 1}, {-2, 2, 1}, {2, 2, 1}, {2, -2, 1}}, {});
+    light.Preprocess(Bounds3f({-2, -2, -2}, {2, 2, 2}));
+    auto lambda = SampledWavelengths::SampleUniform(.25f);
+    LightSampleContext ctx(Point3f(0, 0, 0), {}, {});
+
+    // Round u * Pi and the subtraction in Float before evaluating tan.
+    // The slopes below use MPFR round-to-nearest at the target precision.
+    struct Case {
+        Float u, slope;
+    };
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    // Dyadic samples across the center and both edges.
+    const Case cases[] = {{.5, 0},
+                          {0x1.ec378p-2, -0x1.f1d14b73a8d00p-5},
+                          {0x1.05f22p-1, 0x1.2b004f9401cd1p-5},
+                          {0x1.a351cp-2, -0x1.2b462bb88a5efp-2},
+                          {0x1.70a4p-1, 0x1.a7910900a991ep-1},
+                          {0x1.542ep-3, -0x1.bd39045d90a3ep+0},
+                          {0x1.f1c4cp-1, 0x1.6d85ff12d7175p+3},
+                          {0x1.1bb4p-6, -0x1.25d4ab831bca9p+4},
+                          {0x1.f7226p-1, 0x1.25d4ab831bca9p+4},
+                          {0x1p-12, -0x1.45f302ac47b51p+10},
+                          {1 - 0x1p-12, 0x1.45f302ac47b51p+10}};
+#else
+    // The rounded angles at u = 1/4 and 3/4 differ in magnitude.
+    const Case cases[] = {{.5f, 0},
+                          {.75f, 0x1.fffffep-1f},
+                          {.25f, -1.f},
+                          {0x1.ffedfcp-3f, -0x1.000e28p+0f},
+                          {0x1.800516p-1f, 0x1.001000p+0f},
+                          {0x1.ffeba4p-3f, -0x1.001000p+0f},
+                          {0x1.ffeba2p-3f, -0x1.001002p+0f},
+                          {0x1p-5f, -0x1.44e6c6p+3f},
+                          {1 - 0x1p-5f, 0x1.44e6c6p+3f}};
+#endif
+    for (auto [u, slope] : cases) {
+        EXPECT_EQ(math::tan(-PiOver2 + u * Pi), slope);
+        for (bool vertical : {false, true}) {
+            Point2f uv = vertical ? Point2f(.5f, u) : Point2f(u, .5f);
+            auto le = light.SampleLe(uv, {.5f, .5f}, lambda, .375f);
+            if (!le)
+                FAIL();
+            Vector3f dir = vertical ? Vector3f(0, slope, 1) : Vector3f(slope, 0, 1);
+            EXPECT_EQ(le->ray.d, -Normalize(dir));
+            Float pos, pdf;
+            light.PDF_Le(le->ray, &pos, &pdf);
+            EXPECT_EQ(pos, le->pdfPos);
+            EXPECT_NEAR(pdf, le->pdfDir, 1e-6f);
+            EXPECT_GT(pdf, 0);
+
+            auto li = light.SampleLi(ctx, uv, lambda, true);
+            if (!li)
+                FAIL();
+            EXPECT_GT(li->pdf, 0);
+            EXPECT_NEAR(li->pdf, light.PDF_Li(ctx, li->wi, true), 1e-6f);
+        }
+    }
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    // A single horizon axis rounds its squared direction cosine to one.
+    // Use a corner so the Jacobian stays nonzero at the exact endpoints.
+    for (Float v : {0., 1.}) {
+        auto le = light.SampleLe({0, v}, {.5f, .5f}, lambda, .375f);
+        ASSERT_TRUE(bool(le));
+        constexpr Float slope = 0x1.d02967c31cdb5p+53;
+        EXPECT_EQ(le->ray.d, -Normalize(Vector3f(-slope, v ? slope : -slope, 1)));
+        EXPECT_TRUE(IsFinite(le->pdfDir));
+        EXPECT_GT(le->pdfDir, 0);
+        Float pos, pdf;
+        light.PDF_Le(le->ray, &pos, &pdf);
+        EXPECT_EQ(pos, le->pdfPos);
+        EXPECT_NEAR(pdf / le->pdfDir, 1., 1e-12);
+    }
+#endif
+}
+
+TEST(ProjectionLight, ProjectedAreaAndDensity) {
+    // For one white texel sampled on axis, the directional PDF is 1 / A.
+    // Compute 4 tan^2(Radians(fov) / 2) with MPFR, rounding each step in
+    // Float. In the first case, two adjacent slopes have the same reciprocal.
+    // Recovering the slope from the projection matrix would change the area.
+    struct Case {
+        Float fov, area;
+    };
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    const Case cases[] = {{87.05493421739538, 0x1.cdf59f24fffc6p+1},
+                          {144, 0x1.2f1bbcdcbfa51p+5}};
+#else
+    const Case cases[] = {{144, 0x1.2f1bc2p+5f}, {90.012f, 0x1.001b78p+2f}};
+#endif
+    for (auto [fov, area] : cases) {
+        Image image(PixelFormat::Float, {1, 1}, {"R", "G", "B"});
+        for (int c = 0; c < 3; ++c)
+            image.SetChannel({0, 0}, c, 1);
+        ProjectionLight light(Transform(), {}, std::move(image), RGBColorSpace::sRGB,
+                              1, fov, {});
+        auto lambda = SampledWavelengths::SampleVisible(.5f);
+        auto le = light.SampleLe({.5f, .5f}, {.5f, .5f}, lambda, 0);
+        ASSERT_TRUE(le.has_value());
+        EXPECT_EQ(le->ray.d, Vector3f(0, 0, 1));
+        EXPECT_EQ(le->pdfDir, 1 / area);
+        Float pos, dir;
+        light.PDF_Le(le->ray, &pos, &dir);
+        EXPECT_EQ(dir, 1 / area);
+        EXPECT_EQ(light.Phi(lambda)[0], area * le->L[0]);
+    }
+}

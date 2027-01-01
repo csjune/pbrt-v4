@@ -3,6 +3,9 @@
 // SPDX: Apache-2.0
 
 #include <gtest/gtest.h>
+#include <cstring>
+#include <pbrt/paramdict.h>
+#include <pbrt/cameras.h>
 
 #include <pbrt/film.h>
 #include <pbrt/filters.h>
@@ -307,3 +310,86 @@ TEST(GBufferFilm, MovingSurfaceAndBackgroundWeights) {
                         1e-5f * std::max<Float>(1, std::abs(rgb[c])));
     }
 }
+
+TEST(Camera, SecondaryRayDifferentials) {
+    struct TestCamera : CameraBase {
+        TestCamera(Vector3f dx, Vector3f dy) {
+            minPosDifferentialX = minPosDifferentialY = Vector3f(0, 0, 0);
+            minDirDifferentialX = dx;
+            minDirDifferentialY = dy;
+        }
+    };
+    Vector3f dx(0.0002f, 0, 0), dy(0, -0.0002f, 0);
+    TestCamera camera(dx, dy);
+    Normal3f n(0, 1, 0);
+    for (Point3f p : {Point3f(-210.625f, -157, -305), Point3f(363, -157, -224)}) {
+        // The rotated point can have small nonzero x and y components.
+        // Keep them when subtracting the two tangent-plane intersections.
+        Transform down = RotateFromTo(Normalize(Vector3f(p)), Vector3f(0, 0, 1));
+        Normal3f nd = down(n);
+        Point3f pd = down(p);
+        auto expected = [&](Vector3f diff) {
+            Ray ray(Point3f(0, 0, 0), Vector3f(0, 0, 1) + diff);
+            Float t = nd.z * pd.z / Dot(nd, ray.d);
+            return 0.5f * down.ApplyInverse(ray(t) - pd);
+        };
+        Vector3f x, y;
+        camera.Approximate_dp_dxy_Scaled(p, n, 0, 0.5f, &x, &y);
+        EXPECT_EQ(x, expected(dx));
+        EXPECT_EQ(y, expected(dy));
+    }
+}
+
+TEST(PixelSensor, NamedSensorMonotonicAllocator) {
+    ParsedParameter sensorParam(FileLoc{});
+    sensorParam.type = "string";
+    sensorParam.name = "sensor";
+    sensorParam.AddString("nikon_d850");
+    ParsedParameterVector vec;
+    vec.push_back(&sensorParam);
+    ParameterDictionary params(vec, RGBColorSpace::sRGB);
+
+    PixelSensor *refSensor =
+        PixelSensor::Create(params, RGBColorSpace::sRGB, 1.f, nullptr, Allocator());
+    ASSERT_NE(refSensor, nullptr);
+
+    pstd::pmr::monotonic_buffer_resource mb;
+    Allocator alloc(&mb);
+    // Offset the monotonic buffer before allocating over-aligned PixelSensor.
+    (void)alloc.allocate_bytes(8, 8);
+    PixelSensor *mbSensor =
+        PixelSensor::Create(params, RGBColorSpace::sRGB, 1.f, nullptr, alloc);
+    ASSERT_NE(mbSensor, nullptr);
+    EXPECT_EQ(0u, reinterpret_cast<uintptr_t>(mbSensor) % alignof(PixelSensor));
+
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+            EXPECT_NEAR(refSensor->XYZFromSensorRGB[i][j],
+                        mbSensor->XYZFromSensorRGB[i][j], 1e-5f);
+
+    SampledWavelengths lambda = SampledWavelengths::SampleVisible(0.37f);
+    SampledSpectrum L(1.f);
+    RGB rgbRef = refSensor->ToSensorRGB(L, lambda);
+    RGB rgbMb = mbSensor->ToSensorRGB(L, lambda);
+    EXPECT_NEAR(rgbRef.r, rgbMb.r, 1e-5f);
+    EXPECT_NEAR(rgbRef.g, rgbMb.g, 1e-5f);
+    EXPECT_NEAR(rgbRef.b, rgbMb.b, 1e-5f);
+}
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(PixelSensor, ToSensorRGBExactBits) {
+    auto fb = [](float f) {
+        uint32_t h;
+        std::memcpy(&h, &f, sizeof(h));
+        return h;
+    };
+    PixelSensor *ps = PixelSensor::CreateDefault();
+    SampledWavelengths swl = SampledWavelengths::SampleVisible(0.37f);
+    float Lv[4] = {0.13f, 0.71f, 1.37f, 0.43f};
+    SampledSpectrum L(pstd::span<const float>(Lv, 4));
+    RGB sr = ps->ToSensorRGB(L, swl);
+    EXPECT_EQ(fb(sr.r), 0x4297cfd3u);
+    EXPECT_EQ(fb(sr.g), 0x4260b5a3u);
+    EXPECT_EQ(fb(sr.b), 0x42902eb0u);
+}
+#endif

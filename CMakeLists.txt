@@ -1108,6 +1108,7 @@ set (PBRT_TEST_SOURCE
   src/pbrt/shapes_test.cpp
   src/pbrt/surface_test.cpp
 
+  src/pbrt/cpu/aggregates_test.cpp
   src/pbrt/cpu/integrators_test.cpp
   src/pbrt/wavefront/workitems_test.cpp
 

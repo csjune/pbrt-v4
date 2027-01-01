@@ -3,6 +3,8 @@
 // SPDX: Apache-2.0
 
 #include <gtest/gtest.h>
+#include <cstring>
+#include <pbrt/util/colorspace.h>
 
 #include <pbrt/pbrt.h>
 
@@ -960,3 +962,337 @@ TEST(DielectricBxDF, VisibleNormalsOnBothSidesOfCoating) {
           BitsToFloat(0x3f215cdfu),
           Point2f(BitsToFloat(0x3f7fffacu), BitsToFloat(0x3f7d3539u)));
 }
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(BSDF, GlassTransmissionProbability) {
+    // v4 CPU Path, both interfaces. One ULP in T can move beta across 1.
+    EXPECT_EQ(0.9519403577f, 1 - FrDielectric(0.546302021f, 1.33f));
+    EXPECT_EQ(0.8862789273f, 1 - FrDielectric(-0.715714335f, 1.33f));
+    EXPECT_EQ(0.9034377337f, 1 - FrDielectric(0.401260883f, 1.33f));
+    EXPECT_EQ(0.8202488422f, 1 - FrDielectric(-0.693808079f, 1.33f));
+}
+
+TEST(BSDF, TransmittedDirection) {
+    // Second interface of a glass sphere, from the CPU Path trace.
+    Normal3f n(0.0299567487f, -0.487955332f, 0.872354448f);
+    Vector3f du(2.45273113f, 0.15057905f, 0);
+    BSDF bsdf(n, du, BxDF());
+    Vector3f wi = bsdf.LocalToRender(Vector3f(0.233173952f, 0.967709959f, 0.0957479477f));
+    EXPECT_EQ(Vector3f(0.183874846f, 0.8101670742f, 0.556614399f), wi);
+    EXPECT_EQ(0.095748f, AbsDot(wi, n));
+}
+
+TEST(BSDF, LayeredSeedDirection) {
+    // FP32 direction recorded at the v4 CPU LayeredBxDF::Sample_f seed.
+    Normal3f n(.743116915f, -.394654036f, -.540393829f);
+    Vector3f du(1.98374748f, 3.73531294f, 0), wo(-.214084089f, .21823664f, -.952124357f);
+    BSDF bsdf(n, du, BxDF());
+    EXPECT_EQ(Vector3f(0.09232832491f, -0.9586190581f, 0.2693046629f), bsdf.RenderToLocal(wo));
+}
+#endif
+
+TEST(BSDF, HairConstantReflectance) {
+    auto lambda = SampledWavelengths::SampleUniform(.5f);
+    FloatConstantTexture eta(1.55f), roughness(.5f), alpha(2);
+    for (Float c : {.5f, .125f}) {
+        // Compare two otherwise identical constant materials. One is given
+        // a color and the other the corresponding absorption from v4.
+        auto sigma = HairBxDF::SigmaAFromReflectance(SampledSpectrum(c), .5f, lambda);
+        ConstantSpectrum reflectance(c), absorption(sigma[0]);
+        SpectrumConstantTexture color(&reflectance), sigmaA(&absorption);
+        HairMaterial fromColor(nullptr, &color, nullptr, nullptr, &eta, &roughness,
+                               &roughness, &alpha);
+        HairMaterial fromSigma(&sigmaA, nullptr, nullptr, nullptr, &eta, &roughness,
+                               &roughness, &alpha);
+        for (Float v : {.25f, .5f}) {
+            auto sample = [&](const HairMaterial &material, Float uc) {
+                MaterialEvalContext ctx;
+                ctx.uv = Point2f(0, v);
+                auto bxdf = material.GetBxDF(UniversalTextureEvaluator(), ctx, lambda);
+                return bxdf.Sample_f(Vector3f(.6f, 0, .8f), uc, Point2f(.375f, .625f),
+                                     TransportMode::Radiance, BxDFReflTransFlags::All);
+            };
+            for (Float uc : {.5f, .95f}) {
+                auto a = sample(fromColor, uc), b = sample(fromSigma, uc);
+                ASSERT_TRUE(a.has_value() && b.has_value());
+                EXPECT_EQ(a->wi, b->wi);
+                EXPECT_EQ(a->pdf, b->pdf);
+                EXPECT_EQ(a->f[0], b->f[0]);
+            }
+        }
+    }
+}
+
+TEST(BSDF, HairResidualLobe) {
+    // v4 CPU, p >= 3. A one-ulp change in the preceding CDF is amplified
+    // when the sample is remapped into the small residual probability.
+    HairBxDF hair(0, 1.55f, SampledSpectrum(.2f), .25f, .3f, 2);
+    Vector3f wo(.6f, 0, .8f);
+    auto mode = TransportMode::Radiance;
+    auto flags = BxDFReflTransFlags::All;
+    auto sample = hair.Sample_f(wo, .999f, Point2f(.375f, .625f), mode, flags);
+    ASSERT_TRUE(sample.has_value());
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    const Float z = .275721101047, f = .000682247732, pdf = .000287403765;
+#else
+    const Float z = .275287867f, f = .000680743775f, pdf = .000286320021f;
+#endif
+    EXPECT_NEAR(sample->wi.z, z, 3e-6f);
+    EXPECT_NEAR(sample->f[0], f, 1e-4f * f);
+    EXPECT_NEAR(sample->pdf, pdf, 1e-4f * pdf);
+    EXPECT_EQ(sample->f[0], hair.f(wo, sample->wi, mode)[0]);
+    BxDF wrapper = &hair;
+    EXPECT_EQ(hair.PDF(wo, sample->wi, mode, flags),
+              wrapper.PDF(wo, sample->wi, mode, flags));
+}
+
+TEST(BSDF, NormalMapRepeat) {
+    // Reference CPU NormalMap. A single ULP can change a coated material's seed.
+    pstd::vector<float> rgb = {.31f, .41f, .97f, .57f, .29f, .81f,
+                               .38f, .22f, .71f, .12f, .80f, .98f};
+    Image image(rgb, {2, 2}, {"R", "G", "B"});
+    NormalBumpEvalContext ctx;
+    ctx.uv = Point2f(-.127f, 1.107f);
+    ctx.shading.n = Normal3f(0, .6f, .8f);
+    ctx.shading.dpdu = Vector3f(2, 0, 0);
+    ctx.shading.dpdv = Vector3f(0, 4, -3);
+    Vector3f u, v;
+    NormalMap(image, ctx, &u, &v);
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    EXPECT_EQ(0.69824568560290523, u.y);
+    EXPECT_EQ(0.68370308232511801, u.z);
+    EXPECT_EQ(3.4981348863145527, v.y);
+#else
+    EXPECT_EQ(0.6982455254f, u.y);
+    EXPECT_EQ(0.6837029457f, u.z);
+    EXPECT_EQ(3.498134613f, v.y);
+#endif
+}
+
+TEST(BSDF, LinearByteNormalMap) {
+    // A coated material seeds its random walk with the resulting local direction.
+    // Reconstruct the tangent frame from the individual linear codes in Float.
+    pstd::vector<uint8_t> bytes = {99, 121, 241, 143, 81, 216,
+                                   107, 94, 182, 111, 176, 252};
+    Image image(bytes, {2, 2}, {"R", "G", "B"}, ColorEncoding::Linear);
+    NormalBumpEvalContext ctx;
+    ctx.shading.n = Normal3f(0, 0, 1);
+    ctx.shading.dpdu = Vector3f(1, 0, 0);
+    ctx.shading.dpdv = Vector3f(0, 1, 0);
+    for (Point2f uv : {Point2f(.25f, .75f), Point2f(-.127f, 1.107f)}) {
+        ctx.uv = uv;
+        Point2f p(uv.x, 1 - uv.y);
+        auto sample = [&](int c) {
+            return 2 * image.BilerpChannel(p, c, WrapMode::Repeat) - 1;
+        };
+        Vector3f n = Normalize(Vector3f(sample(0), sample(1), sample(2)));
+        Vector3f expected = Normalize(GramSchmidt(ctx.shading.dpdu, n));
+        Vector3f u, v;
+        NormalMap(image, ctx, &u, &v);
+        EXPECT_EQ(expected, u);
+        EXPECT_EQ(Normalize(Cross(n, expected)), v);
+    }
+}
+
+TEST(GGX, VisibleNormalsAndTransmission) {
+    // Back-facing anisotropic interface. Check the actual mapping of u,
+    // not just the histogram of the sampled visible normals.
+    Vector3f wo(.36f, .48f, -.8f);
+    Point2f u(4629.f / 65536, 26775.f / 65536);
+    TrowbridgeReitzDistribution d(.27f, .54f);
+    Vector3f m = d.Sample_wm(wo, u);
+    EXPECT_NEAR(m.x, -.07372541f, 1e-6f);
+    EXPECT_NEAR(m.y, -.03786539f, 1e-6f);
+    EXPECT_NEAR(m.z, .9965595f, 1e-6f);
+    EXPECT_NEAR(d.PDF(wo, m), 1.9407133f, 2e-5f);
+
+    DielectricBxDF glass(1.33f, d);
+    auto mode = TransportMode::Radiance;
+    auto bs = glass.Sample_f(wo, .85f, u, mode);
+    ASSERT_TRUE(bool(bs));
+    EXPECT_NEAR(bs->wi.z, .6421208f, 1e-6f);
+    EXPECT_NEAR(bs->f[0], 18.866604f, 2e-4f);
+    EXPECT_NEAR(bs->pdf, 7.328756f, 1e-4f);
+    EXPECT_NEAR(bs->f[0], glass.f(wo, bs->wi, mode)[0], 2e-4f);
+    EXPECT_NEAR(bs->pdf, glass.PDF(wo, bs->wi, mode), 1e-4f);
+    auto only = glass.Sample_f(wo, .85f, u, mode, BxDFReflTransFlags::Transmission);
+    ASSERT_TRUE(only.has_value());
+    EXPECT_EQ(bs->wi, only->wi);
+    EXPECT_NEAR(only->pdf, glass.PDF(wo, only->wi, mode, BxDFReflTransFlags::Transmission),
+                1e-4f);
+}
+
+TEST(Fresnel, ComplexSpectrumUsesScalarArithmetic) {
+    // Very weak absorption: the equivalent real formula can round the
+    // reflectance up to one or lose the entire near-index-matched result.
+    SampledSpectrum eta(1), k(0x1p-12f);
+    eta[1] = .25f;
+    k[1] = 0x1p-14f;
+    eta[2] = .125f;
+    k[2] = 4;
+    eta[3] = 1.5f;
+    k[3] = 0;
+    for (Float c : {Float(15097.f / 16384), Float(.5), Float(1)}) {
+        SampledSpectrum r = FrComplex(c, eta, k);
+        for (int i = 0; i < NSpectrumSamples; ++i)
+            EXPECT_NEAR(r[i], FrComplex(c, pstd::complex<Float>(eta[i], k[i])),
+                        2e-6f * r[i]);
+    }
+}
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(LayeredBxDF, ReferenceRandomWalk) {
+    // v4 CPU reference with MPFR-rounded transmittance, seed 0 and left-to-right RNG draws.
+    CoatedDiffuseBxDF coat(DielectricBxDF(1.5f, TrowbridgeReitzDistribution(.27f, .54f)),
+                           DiffuseBxDF(SampledSpectrum(.7f)), .3f,
+                           SampledSpectrum(.65f), .25f, 10, 3);
+    Vector3f wo(.36f, .48f, .8f), wi(-.48f, .36f, .8f);
+    auto mode = TransportMode::Radiance;
+    EXPECT_NEAR(coat.f(wo, wi, mode)[0], .0908382013f, 2e-6f);
+    EXPECT_NEAR(coat.PDF(wo, wi, mode), .47917953f, 2e-6f);
+    Point2f u(.0625f, .875f);
+    auto bs = coat.Sample_f(wo, .825f, u, mode);
+    ASSERT_TRUE(bool(bs));
+    EXPECT_NEAR(bs->wi.x, -.73519409f, 2e-5f);
+    EXPECT_NEAR(bs->wi.y, -.14317164f, 2e-5f);
+    EXPECT_NEAR(bs->wi.z, .66256452f, 2e-5f);
+}
+
+TEST(LayeredBxDF, CoatedConductorWalk) {
+    // Explicit left-to-right CPU stream. This sample needs more than one internal bounce.
+    Vector3f wo(.36f, .48f, .8f), wi(-.48f, .36f, .8f);
+    auto mode = TransportMode::Radiance;
+    for (int depth : {1, 10}) {
+        CoatedConductorBxDF coat(
+            DielectricBxDF(1.5f, TrowbridgeReitzDistribution(.27f, .54f)),
+            ConductorBxDF(TrowbridgeReitzDistribution(.32f, .48f),
+                          SampledSpectrum(.2f), SampledSpectrum(3.f)),
+            .3f, SampledSpectrum(.65f), .25f, depth, 3);
+        EXPECT_NEAR(coat.f(wo, wi, mode)[0], depth == 1 ? .0699736401f : .0802446231f, 2e-6f);
+        EXPECT_NEAR(coat.PDF(wo, wi, mode), .314245194f, 2e-6f);
+        auto bs = coat.Sample_f(wo, .825f, Point2f(.25f, .5f), mode);
+        ASSERT_EQ(depth == 10, bool(bs));
+        if (!bs) continue;
+        EXPECT_TRUE(bs->pdfIsProportional);
+        EXPECT_NEAR(bs->wi.x, .713370562f, 2e-5f);
+        EXPECT_NEAR(bs->wi.y, -.222642660f, 2e-5f);
+        EXPECT_NEAR(bs->wi.z, .664478719f, 2e-5f);
+        EXPECT_NEAR(bs->f[0], 3.40434813f, 2e-5f);
+        EXPECT_NEAR(bs->pdf, 2.57429481f, 2e-5f);
+    }
+}
+
+TEST(TrowbridgeReitz, RoughConductorBounce) {
+    const Float alpha = TrowbridgeReitzDistribution::RoughnessToAlpha(0.004f);
+    const TrowbridgeReitzDistribution tr(alpha, alpha);
+    const struct {
+        Vector3f wo;
+        Point2f u;
+        Vector3f wm;
+        Vector3f wi;
+    } cases[] = {
+        {{0.0748259351f, -0.539746225f, 0.838495791f},
+         {0.536929667f, 0.768321812f},
+         {0.0181211028f, -0.07131203264f, 0.997289479f},
+         {-0.04307525232f, 0.414797664f, 0.9088936448f}},
+        {{0.154942557f, -0.385954171f, 0.909413159f},
+         {0.703384399f, 0.435094833f},
+         {-0.094617486f, 0.0008144681924f, 0.99551332f},
+         {-0.3234294951f, 0.387404501f, 0.8633139729f}},
+        {{-0.169227242f, -0.979860902f, 0.105994344f},
+         {0.220560879f, 0.349122852f},
+         {-0.01868326217f, -0.001992953941f, 0.999823511f},
+         {0.1650761962f, 0.979418099f, 0.1161467731f}},
+        {{-0.0236604866f, -0.710722804f, 0.703074217f},
+         {0.306129426f, 0.700215697f},
+         {-0.01497731265f, -0.04516741633f, 0.998867095f},
+         {0.001651817933f, 0.644350767f, 0.764728189f}},
+    };
+    for (const auto &c : cases) {
+        Vector3f wm = tr.Sample_wm(c.wo, c.u);
+        EXPECT_EQ(wm.x, c.wm.x);
+        EXPECT_EQ(wm.y, c.wm.y);
+        EXPECT_EQ(wm.z, c.wm.z);
+        Vector3f wi = Reflect(c.wo, wm);
+        EXPECT_EQ(wi.x, c.wi.x);
+        EXPECT_EQ(wi.y, c.wi.y);
+        EXPECT_EQ(wi.z, c.wi.z);
+    }
+
+    Transform xf = Translate(Vector3f(0.5f, 0.8f, 0.3f));
+    const struct {
+        Vector3f in, out;
+    } woCases[] = {
+        {{-0.155754045f, 0.189785764f, -0.969392538f},
+         {-0.15575406f, 0.189785793f, -0.969392657f}},
+        {{-0.928766847f, 0.235937655f, 0.285876602f},
+         {-0.928766966f, 0.235937685f, 0.285876632f}},
+    };
+    for (const auto &c : woCases) {
+        SurfaceInteraction si(Point3fi(Point3f(0, 0, 1)), Point2f(0, 0), c.in,
+                              Vector3f(1, 0, 0), Vector3f(0, 1, 0), Normal3f(0, 0, 0),
+                              Normal3f(0, 0, 0), 0.f, false);
+        SurfaceInteraction world = xf(si);
+        EXPECT_EQ(world.wo.x, c.out.x);
+        EXPECT_EQ(world.wo.y, c.out.y);
+        EXPECT_EQ(world.wo.z, c.out.z);
+    }
+}
+
+TEST(BSDFParity, CoatingDielectricConductorExactBits) {
+    auto bf = [](uint32_t h) {
+        float f;
+        std::memcpy(&f, &h, sizeof(f));
+        return f;
+    };
+    auto fb = [](float f) {
+        uint32_t h;
+        std::memcpy(&h, &f, sizeof(h));
+        return h;
+    };
+
+    // 1. CoatedDiffuseBxDF BSDF::f / BSDF::PDF with identical local directions
+    Vector3f ns(bf(0x3f3e3ce9u), bf(0xbeca1018u), bf(0xbf0a5740u));
+    Vector3f dpdu(bf(0x3ffdeb70u), bf(0x406f0f5eu), 0.f);
+    Vector3f wo(bf(0x3f206ad1u), bf(0xbe5de59du), bf(0xbf3fa330u));
+    Vector3f wi(bf(0x3f2e692bu), bf(0x3d06cba9u), bf(0xbf3b349au));
+    float cdAlpha = TrowbridgeReitzDistribution::RoughnessToAlpha(0.16f);
+    TrowbridgeReitzDistribution cdTr(cdAlpha, cdAlpha);
+    CoatedDiffuseBxDF cd(DielectricBxDF(1.5f, cdTr), DiffuseBxDF(SampledSpectrum(0.5f)),
+                         0.6f, SampledSpectrum(0.8f), 0.f, 10, 1);
+    BSDF bsdf(Normal3f(ns), dpdu, &cd);
+    EXPECT_EQ(fb(bsdf.f(wo, wi)[0]), 0x3d4bcaa7u);
+    EXPECT_EQ(fb(bsdf.PDF(wo, wi)), 0x3edfb099u);
+
+    // 2. Rough DielectricBxDF::Sample_f CPU dotWoWm (transmission & reflection)
+    TrowbridgeReitzDistribution dTr(0.1f, 0.1f);
+    DielectricBxDF diel(1.5f, dTr);
+    Vector3f dwo(bf(0xbf3c6bbeu), bf(0xbe206654u), bf(0x3f28994eu));
+    Point2f du(bf(0x3dd5a1a4u), bf(0x3f525fedu));
+    auto bsT = diel.Sample_f(dwo, bf(0x3e6ade90u), du, TransportMode::Radiance,
+                             BxDFReflTransFlags::All);
+    ASSERT_TRUE(bsT.has_value());
+    EXPECT_EQ(fb(bsT->f[0]), 0x4263c1ebu);
+    EXPECT_EQ(fb(bsT->pdf), 0x42db1ea5u);
+    EXPECT_EQ(fb(bsT->wi.x), 0x3f01c24bu);
+    EXPECT_EQ(fb(bsT->wi.y), 0x3dea6406u);
+    EXPECT_EQ(fb(bsT->wi.z), 0xbf5ab959u);
+
+    auto bsR = diel.Sample_f(dwo, 0.01f, du, TransportMode::Radiance,
+                             BxDFReflTransFlags::All);
+    ASSERT_TRUE(bsR.has_value());
+    EXPECT_EQ(fb(bsR->f[0]), 0x3f17df7fu);
+    EXPECT_EQ(fb(bsR->pdf), 0x3edb64e6u);
+    EXPECT_EQ(fb(bsR->wi.x), 0x3f2ea7f6u);
+    EXPECT_EQ(fb(bsR->wi.y), 0x3dfca468u);
+    EXPECT_EQ(fb(bsR->wi.z), 0x3f387b9cu);
+
+    // 3. ConductorBxDF::PDF exact order
+    TrowbridgeReitzDistribution cTr(0.004f, 0.004f);
+    ConductorBxDF cond(cTr, SampledSpectrum(1.f), SampledSpectrum(1.f));
+    Vector3f cwo(-0.119135745f, -0.950510204f, 0.28694433f);
+    Vector3f cwi(0.296195149f, -0.338735878f, 0.893043399f);
+    EXPECT_EQ(fb(cond.PDF(cwo, cwi, TransportMode::Radiance, BxDFReflTransFlags::All)),
+              0x377729fdu);
+}
+#endif

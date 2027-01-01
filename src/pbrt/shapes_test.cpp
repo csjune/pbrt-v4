@@ -3,6 +3,7 @@
 // SPDX: Apache-2.0
 
 #include <gtest/gtest.h>
+#include <pbrt/bssrdf.h>
 
 #include <pbrt/pbrt.h>
 
@@ -1236,4 +1237,274 @@ TEST(Disk, NaNRayRejected) {
     Ray r3(Point3f(0.f, 0.f, 1.f), Vector3f(0.f, 0.f, -1.f));
     EXPECT_TRUE(disk.Intersect(r3).has_value());
     EXPECT_TRUE(disk.IntersectP(r3));
+}
+
+TEST(TriQuadMesh, OrderedNormalsAtSharedVertex) {
+    TriQuadMesh mesh;
+    mesh.p.emplace_back(0, 0, 0);
+    mesh.p.emplace_back(1, 0, 0);
+    Normal3f sum(0, 0, 0);
+    for (int i = 0; i < 20003; ++i) {
+        int v = int(mesh.p.size());
+        mesh.p.emplace_back(0, 1 + i % 13, (i * 37) % 97 - 48);
+        mesh.triIndices.insert(mesh.triIndices.end(), {0, 1, v});
+        Vector3f a = mesh.p[1] - mesh.p[0], b = mesh.p[v] - mesh.p[1];
+        sum += Normalize(Normal3f(Cross(a, b)));
+    }
+    Normal3f expected = Normalize(sum);
+    for (int repeat = 0; repeat < 3; ++repeat) {
+        mesh.ComputeNormals();
+        EXPECT_EQ(expected, mesh.n[0]);
+        EXPECT_EQ(expected, mesh.n[1]);
+    }
+}
+
+TEST(TriQuadMesh, ParallelDisplacementKeepsFaceOrder) {
+    // Identical independent patches force both refinement paths. Adjacent
+    // faces finish at different depths, so level order changes the normals.
+    auto displace = [](int count) {
+        TriQuadMesh m;
+        for (int i = 0; i < count; ++i) {
+            int base = int(m.p.size());
+            m.p.insert(m.p.end(), {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, .2f, .1f}});
+            m.uv.insert(m.uv.end(), {{0, 0}, {1, 0}, {1, 1}, {0, 1}});
+            for (int k : {0, 1, 2, 0, 2, 3})
+                m.triIndices.push_back(base + k);
+            m.triFaceIndices.push_back(2 * i);
+            m.triFaceIndices.push_back(2 * i + 1);
+        }
+        return m.DisplaceInRenderSpace(
+            Transform(), .55f,
+            [](Point3f *p, const Normal3f *, const Point2f *uv, int n) {
+                for (int i = 0; i < n; ++i)
+                    p[i].z += uv[i].x * uv[i].y + uv[i].x * uv[i].x;
+            });
+    };
+    constexpr int count = 2304;
+    TriQuadMesh patch = displace(1), many = displace(count);
+    // Growing the parallel edge map must preserve the old split points.
+    // Vertex numbers may differ, but adjacent faces must reuse the same index.
+    ASSERT_EQ(14u, patch.p.size());
+    ASSERT_EQ(17u * 3, patch.triIndices.size());
+    ASSERT_EQ(17u, patch.triFaceIndices.size());
+    ASSERT_EQ(patch.p.size(), patch.n.size());
+    ASSERT_EQ(patch.p.size(), patch.uv.size());
+    ASSERT_EQ(patch.p.size() * count, many.p.size());
+    ASSERT_EQ(patch.triIndices.size() * count, many.triIndices.size());
+    ASSERT_EQ(many.triIndices.size(), 3 * many.triFaceIndices.size());
+    ASSERT_EQ(many.p.size(), many.n.size());
+    ASSERT_EQ(many.p.size(), many.uv.size());
+    std::vector<int> remap(many.p.size(), -1);
+    for (size_t i = 0; i < many.triIndices.size(); ++i) {
+        size_t copy = i / patch.triIndices.size(), k = i % patch.triIndices.size();
+        int a = patch.triIndices[k], b = many.triIndices[i];
+        ASSERT_LT(size_t(a), patch.p.size());
+        ASSERT_LT(size_t(b), many.p.size());
+        int &index = remap[copy * patch.p.size() + a];
+        if (index == -1)
+            index = b;
+        ASSERT_EQ(index, b);
+        ASSERT_EQ(many.triFaceIndices[i / 3], int(2 * copy) + patch.triFaceIndices[k / 3]);
+        ASSERT_EQ(many.p[b], patch.p[a]);
+        ASSERT_EQ(many.n[b], patch.n[a]);
+        ASSERT_EQ(many.uv[b], patch.uv[a]);
+    }
+}
+
+TEST(TriQuadMesh, RenderSpaceDisplacement) {
+    TriQuadMesh mesh;
+    Float limit = Float(1) / 10;
+    mesh.p = {Point3f(0, 0, 0), Point3f(NextFloatDown(limit), 0, 0),
+              Point3f(limit / 2, limit / 4, 0)};
+    mesh.uv = {Point2f(0, 0), Point2f(1, 0), Point2f(0, 1)};
+    mesh.triIndices = {0, 1, 2};
+    auto noop = [](Point3f *, const Normal3f *, const Point2f *, int) {};
+    auto split = mesh.DisplaceInRenderSpace(Translate(Vector3f(256, 0, 0)), limit, noop);
+    EXPECT_EQ(4u, split.p.size());
+    EXPECT_EQ(6u, split.triIndices.size());
+
+    mesh.p = {Point3f(0, 0, 0), Point3f(1, 0, 0), Point3f(0, 7, 1)};
+    auto flat = mesh.DisplaceInRenderSpace(Transform(), Float(10), noop);
+    Normal3f face = Normalize(Normal3f(0, -1, 7));
+    ASSERT_EQ(3u, flat.n.size());
+    EXPECT_EQ(Normalize(face), flat.n[0]);
+}
+
+TEST(TriQuadMesh, DisplaceDeterministicNormals) {
+    TriQuadMesh mesh;
+    mesh.p = {Point3f(0, 0, 0), Point3f(1, 0, 0), Point3f(1, 1, 0), Point3f(0, 1, 0)};
+    mesh.uv = {Point2f(0, 0), Point2f(1, 0), Point2f(1, 1), Point2f(0, 1)};
+    mesh.triIndices = {0, 1, 2, 0, 2, 3};
+    auto dispFn = [](Point3f *p, const Normal3f *n, const Point2f *uv, int nv) {
+        for (int i = 0; i < nv; ++i) {
+            Float d = Float(0.05) * std::sin(Float(17) * uv[i].x) *
+                      std::cos(Float(13) * uv[i].y);
+            p[i] += Vector3f(d * n[i]);
+        }
+    };
+    auto distFn = [](Point3f a, Point3f b) { return Distance(a, b); };
+    TriQuadMesh out0 = mesh.Displace(distFn, Float(0.01), dispFn);
+    ASSERT_GE(out0.triIndices.size() / 3, size_t(16384));
+    TriQuadMesh out1 = mesh.Displace(distFn, Float(0.01), dispFn);
+    ASSERT_EQ(out0.n.size(), out1.n.size());
+    for (size_t i = 0; i < out0.n.size(); ++i) {
+        EXPECT_EQ(out0.n[i], out1.n[i]);
+    }
+}
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Triangle, CosineWarpShadowEndpoint) {
+    Transform identity;
+    std::vector<int> indices = {0, 1, 2};
+    std::vector<Point3f> vertices = {{-2, 2.4f, 4}, {1, 2.4f, 4}, {1, 2.4f, 6}};
+    TriangleMesh mesh(identity, false, indices, vertices, {}, {}, {}, {}, Allocator());
+    auto tris = Triangle::CreateTriangles(&mesh, Allocator());
+    Point3f p(.621968746f, -1.59999919f, 3.87044764f);
+    Normal3f n(0, 1, 0);
+    auto ss = tris[0].Sample(ShapeSampleContext(p, n, n, 0), {.684673131f, .934282303f});
+    ASSERT_TRUE(ss.has_value());
+    EXPECT_EQ(ss->intr.p(), Point3f(0.0994434953f, 2.4000001f, 5.31996727f));
+    EXPECT_EQ(ss->pdf, 5.83415937f);
+}
+#endif
+
+TEST(Sphere, IntervalRootsAndClipping) {
+    Transform t;
+    Sphere unit(&t, &t, false, 1, -1, 1, 360);
+    Ray ray(Point3f(.28125f, -.390625f, -3), Vector3f(0, 0, 1));
+    auto hit = unit.BasicIntersect(ray, 10);
+    ASSERT_TRUE(bool(hit));
+#ifndef PBRT_FLOAT_AS_DOUBLE
+    EXPECT_EQ(hit->tHit, 2.12346649169921875f);
+#endif
+    Ray edge(Point3f(0, 0, -3), Vector3f(0, 0, 1));
+    EXPECT_FALSE(unit.IntersectP(edge, 2));
+    EXPECT_FALSE(unit.Intersect(edge, 2));
+    Sphere cut(&t, &t, false, 1, -1, 1, 359.9997f);
+    EXPECT_FALSE(cut.IntersectP(Ray(Point3f(3, -2e-6f, 0), Vector3f(-1, 0, 0)), 3));
+    EXPECT_FALSE(cut.Intersect(Ray(Point3f(3, -2e-6f, 0), Vector3f(-1, 0, 0)), 3));
+
+    // Full sphere, pole hit, oblique hit, and non-uniformly scaled sphere parity.
+    auto checkBoundaryParity = [](const Sphere &s, const Ray &r, Float tMax) {
+        auto full = s.Intersect(r, tMax);
+        auto root = s.BasicIntersect(r, tMax);
+        ASSERT_EQ(bool(full), bool(root));
+        EXPECT_EQ(bool(full), s.IntersectP(r, tMax));
+        if (full) {
+            EXPECT_EQ(full->tHit, root->tHit);
+            EXPECT_NEAR(1, Length(full->intr.n), 2e-5f);
+            EXPECT_GE(Dot(full->intr.OffsetRayOrigin(r.d) - full->intr.p(), r.d), 0);
+        }
+    };
+    Sphere r2(&t, &t, false, 2, -2, 2, 360);
+    checkBoundaryParity(r2, Ray(Point3f(0, 0, 5), Vector3f(0, 0, -1)), 10);
+    checkBoundaryParity(r2, Ray(Point3f(0.5f, 0, 5), Vector3f(0, 0, -1)), 10);
+    Transform st = Translate(Vector3f(-9.984f, 73.008f, -42.64f)) *
+                   Scale(206.544f, 140.4f, 254.592f);
+    Transform stInv = Inverse(st);
+    Sphere cloud(&st, &stInv, false, 1.44224957031f, -1.44224957031f, 1.44224957031f, 360);
+    checkBoundaryParity(cloud, Ray(Point3f(648.064f, -82.473f, -63.856f),
+                                   Normalize(Vector3f(-642.043f, 182.516f, 20.177f))),
+                        Infinity);
+    // Clipped z-range sphere (phiMax == 360) and clipped phiMax sphere.
+    Sphere zcut(&t, &t, false, 1, -0.5f, 0.5f, 360);
+    checkBoundaryParity(zcut, Ray(Point3f(0, 0, 3), Vector3f(0, 0, -1)), 10);
+    checkBoundaryParity(zcut, Ray(Point3f(0.2f, 0.1f, 3), Vector3f(0, 0, -1)), 10);
+    checkBoundaryParity(zcut, Ray(Point3f(2.f, 0.f, 0.f), Vector3f(-1, 0, 0)), 10);
+    checkBoundaryParity(cut, Ray(Point3f(3, -2e-6f, 0), Vector3f(-1, 0, 0)), 5);
+}
+
+TEST(TabulatedBSSRDF, DirectRadiusAndReflectance) {
+    BSSRDFTable table(100, 64, Allocator());
+    ComputeBeamDiffusionBSSRDF(0, 1.33f, &table);
+    Float rho = 4870.f / 65536;
+    TabulatedBSSRDF b(Point3f(0, 0, 0), Normal3f(0, 0, 1), Vector3f(0, 0, 1), 1.33f,
+                      SampledSpectrum(1 - rho), SampledSpectrum(rho), &table);
+    auto probe = b.SampleSp(.75f, Point2f(.25f, 0));
+    ASSERT_TRUE(bool(probe));
+    Float r = *b.SampleSr(.25f), rMax = *b.SampleSr(.999f);
+    EXPECT_NEAR(probe->p1.z - probe->p0.z, 2 * std::sqrt(Sqr(rMax) - Sqr(r)), 1e-5f);
+    for (int i = 1; i < 256; ++i) {
+        Float u = Float(i) / 256;
+        SampledSpectrum a, s;
+        SubsurfaceFromDiffuse(table, SampledSpectrum(u), SampledSpectrum(1), &a, &s);
+        EXPECT_EQ(s[0], InvertCatmullRom(table.rhoSamples, table.rhoEff, u));
+    }
+}
+
+TEST(BilinearPatch, ParallelCoefficientsAndDeferredEps) {
+    // Warped saddle patch: z = u * v
+    Point3f p00(0, 0, 0), p10(1, 0, 0), p01(0, 1, 0), p11(1, 1, 1);
+    auto h = IntersectBilinearPatch(Ray(Point3f(0.5f, 0.5f, 2.f), Vector3f(0, 0, -1)),
+                                    10.f, p00, p10, p01, p11);
+    ASSERT_TRUE(bool(h));
+    EXPECT_NEAR(h->t, 1.75f, 1e-5f);
+    EXPECT_NEAR(h->uv.x, 0.5f, 1e-5f);
+    EXPECT_NEAR(h->uv.y, 0.5f, 1e-5f);
+
+    // Self-intersection rejection (origin on patch)
+    auto hSelf = IntersectBilinearPatch(
+        Ray(Point3f(0.5f, 0.5f, 0.25f), Vector3f(0, 0, -1)), 10.f, p00, p10, p01, p11);
+    EXPECT_FALSE(hSelf.has_value());
+
+    // Two-root grazing ray crossing both sheets of a warped patch
+    Point3f q00(0, 0, 0), q10(1, 0, 1), q01(0, 1, 1), q11(1, 1, 0);
+    Ray twoRootRay(Point3f(-0.2f, 0.5f, 0.3f), Normalize(Vector3f(1.f, 0.1f, 0.05f)));
+    auto h2 = IntersectBilinearPatch(twoRootRay, 10.f, q00, q10, q01, q11);
+    if (h2) {
+        EXPECT_GT(h2->t, 0.f);
+        EXPECT_GE(h2->uv.x, 0.f);
+        EXPECT_LE(h2->uv.x, 1.f);
+        EXPECT_GE(h2->uv.y, 0.f);
+        EXPECT_LE(h2->uv.y, 1.f);
+        Point3f pHit = (1 - h2->uv.x) * (1 - h2->uv.y) * q00 +
+                       h2->uv.x * (1 - h2->uv.y) * q10 +
+                       (1 - h2->uv.x) * h2->uv.y * q01 + h2->uv.x * h2->uv.y * q11;
+        EXPECT_NEAR(Distance(pHit, twoRootRay(h2->t)), 0.f, 1e-4f);
+    }
+}
+
+TEST(Curve, ExtremeControlPoints) {
+    Transform identity;
+    Float large = sizeof(Float) == 4 ? Float(0x1p80) : Float(0x1p560);
+    for (Float s : {Float(1), large, 1 / large}) {
+        Point3f cp[] = {{-3 * s, 2 * s, 0}, {-s, 2 * s, 0},
+                        {s, 2 * s, 0}, {3 * s, 2 * s, 0}};
+        Normal3f normals[] = {{0, -1, 0}, {0, -1, 0}};
+        Ray ray({0, 0, 0}, {0, s, 0});
+        for (CurveType type : {CurveType::Flat, CurveType::Cylinder, CurveType::Ribbon}) {
+            CurveCommon common({cp, 4}, s / 4, s / 4, type, {normals, 2}, &identity,
+                               &identity, false);
+            Curve curve(&common, 0, 1);
+            EXPECT_FALSE(curve.IntersectP(ray, 1));
+            EXPECT_FALSE(curve.IntersectP(Ray({0, 0, s / 4}, ray.d), 3));
+            EXPECT_TRUE(curve.IntersectP(ray, 3));
+            auto hit = curve.Intersect(ray, 3);
+            ASSERT_TRUE(hit.has_value());
+            EXPECT_EQ(2, hit->tHit);
+            EXPECT_EQ(Point2f(.5f, .5f), hit->intr.uv);
+            EXPECT_NEAR(1, LengthSquared(hit->intr.n), 1e-5f);
+            EXPECT_NEAR(1, LengthSquared(hit->intr.dpdv / (s / 4)), 1e-5f);
+        }
+    }
+}
+
+TEST(SurfaceInteraction, ExtremeTangentAspectRatio) {
+    // A shared scale for either entire vector or each coordinate alone
+    // would erase a component needed to compute the unit normal.
+    Float a = sizeof(Float) == 4 ? Float(0x1p80) : Float(0x1p560);
+    Float b = sizeof(Float) == 4 ? Float(0x1p40) : Float(0x1p280);
+    auto check = [](Vector3f x, Vector3f y, Vector3f expected) {
+        SurfaceInteraction si(Point3fi(Point3f(0, 0, 0)), {}, {0, 1, 0}, x, y, {}, {}, 0, false);
+        EXPECT_NEAR(0, Length(Vector3f(si.n) - Normalize(expected)), 1e-5f);
+        EXPECT_EQ(si.n, si.shading.n);
+    };
+    check({a, a, 1 / a}, {a, a, 2 / a}, {1, -1, 0});
+    Float q = (1 / a) / b;
+    check({b, b, 0}, {q, 0, q}, {1, -1, -1});
+    // The ordinary cross rounds to zero even with moderate per-axis maxima.
+    Float m = 0x1p-20f;
+    check({m, m, m}, {0, std::numeric_limits<Float>::denorm_min(), 0}, {-1, 0, 1});
+    EXPECT_EQ(Vector3f(0, 0, 0), CrossForDirection({a, a, q}, {2 * a, 2 * a, 2 * q}));
+    EXPECT_EQ(Vector3f(0, 0, 0), CrossForDirection({0, 0, 0}, {a, q, 0}));
 }

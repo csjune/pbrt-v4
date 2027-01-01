@@ -3,6 +3,7 @@
 // SPDX: Apache-2.0
 
 #include <gtest/gtest.h>
+#include <pbrt/paramdict.h>
 
 #include <limits>
 
@@ -565,3 +566,27 @@ TEST(PerspectiveCamera, FocusPlaneAndDensitiesUnderMotion) {
         }
     }
 }
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(PerspectiveCamera, ObliquePrimaryDirection) {
+    // A recorded v4 CPU raster sample. Its first normalization changes the
+    // bit pattern of the direction used to seed a layered material.
+    Point2i res(24, 16);
+    BoxFilter filter;
+    FilmBaseParameters fp(res, Bounds2i(Point2i(0, 0), res), &filter, 1,
+                          PixelSensor::CreateDefault(), "test.exr");
+    RGBFilm film(fp, RGBColorSpace::sRGB);
+    CameraTransform ct(AnimatedTransform(Transform(), 0, Transform(), 1));
+    CameraBaseParameters base(ct, &film, nullptr, {}, nullptr);
+    PerspectiveCamera camera(base, 36, Bounds2f(Point2f(-1.5f, -1), Point2f(1.5f, 1)),
+                             0, 10);
+    CameraSample sample{};
+    sample.pFilm = Point2f(16.2428112f, 0.0662857294f);
+    SampledWavelengths lambda = SampledWavelengths::SampleVisible(.5f);
+    auto primary = camera.GenerateRay(sample, lambda);
+    auto ray = camera.GenerateRayDifferential(sample, lambda);
+    ASSERT_TRUE(bool(primary) && bool(ray));
+    EXPECT_EQ(Vector3f(0.161854267f, 0.302654386f, 0.939256847f), ray->ray.d);
+    EXPECT_EQ(primary->ray.d, ray->ray.d);
+}
+#endif

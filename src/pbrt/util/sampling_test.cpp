@@ -3,6 +3,7 @@
 // SPDX: Apache-2.0
 
 #include <gtest/gtest.h>
+#include <pbrt/util/cpumath.h>
 
 #include <pbrt/pbrt.h>
 
@@ -1762,4 +1763,146 @@ TEST(Sampling, HGExtremes) {
             EXPECT_FALSE(w.HasNaN());
         }
     }
+}
+
+TEST(PiecewiseConstant2D, RoundedCellBoundaries) {
+    // As in v4 the sampled offset and the rounded UV need not name the same cell.
+    for (int n : {3, 4, 65}) {
+        std::vector<Float> weights(n, 0);
+        weights[1] = 1;
+        Float u = n == 3 ? Float(0.25) : OneMinusEpsilon;
+        for (int axis : {0, 1}) {
+            PiecewiseConstant2D d(weights, axis == 0 ? n : 1, axis == 1 ? n : 1);
+            Float pdf;
+            Point2i cell;
+            Point2f uv = d.Sample({u, u}, &pdf, &cell);
+            EXPECT_EQ(1, cell[axis]);
+            EXPECT_EQ((1 + u) / n, uv[axis]);
+            EXPECT_EQ(1 / (Float(1) / n), pdf);
+            EXPECT_EQ(n == 3 ? pdf : Float(0), d.PDF(uv));
+        }
+    }
+    std::vector<Float> values = {3, 4, 6, 0};
+    PiecewiseConstant2D grid(values, 2, 2);
+    Float pdf;
+    Point2f p = grid.Sample({0.125f, 0.125f}, &pdf);
+    EXPECT_EQ((Float(3) / 3.5f) * (Float(3.5f) / 3.25f), pdf);
+    EXPECT_EQ(Float(3) / 3.25f, grid.PDF(p));
+}
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Sampling, TriangleMediumVertex) {
+    pstd::array<Point3f, 3> v = {{-2, 2.4f, 4}, {1, 2.4f, 4}, {1, 2.4f, 6}};
+    Float pdf;
+    auto b = SampleSphericalTriangle(v, {-.533063114f, .232054368f, 1.30021596f},
+                                     {.360257745f, .658791959f}, &pdf);
+    EXPECT_EQ(0.579846144f, b[0]);
+    EXPECT_EQ(0.20503065f, b[1]);
+    EXPECT_EQ(0.215123191f, b[2]);
+    EXPECT_EQ(10.0406332f, pdf);
+}
+#endif
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Sampling, PhaseSamples) {
+    const Vector3f wo(.36f, .48f, .8f);
+    const struct { float g, u, v, x, y, z, pdf; } cases[] = {
+        {0.0f, 0.934499979f, 0.3199999928f, -0.5513328314f, -0.006483316422f, -0.8342601657f, 0.07957746834f},
+        {0.0f, 0.125f, 0.5625f, -0.2727907598f, 0.1979427636f, 0.9414902329f, 0.07957746834f},
+        {0.001000000047f, 0.0f, 0.1000000015f, -0.3600000143f, -0.4799999893f, -0.8000000119f, 0.07981660217f},
+        {0.6499999762f, 0.934499979f, 0.3199999928f, -0.371520102f, 0.926295042f, -0.06285208464f, 0.01966088638f},
+        {-0.6999999881f, 0.125f, 0.5625f, -0.7097543478f, -0.1221822724f, 0.6937723756f, 0.03278919309f},
+        {0.9900000095f, 1.0f, 0.1000000015f, 0.3617928326f, 0.4811220169f, 0.7985158563f, 0.0002009482705f},
+        {-0.9900000095f, 0.0f, 0.1000000015f, -0.3582048118f, -0.478874743f, -0.8014788032f, 0.0002009482705f},
+    };
+    for (auto c : cases) {
+        Float pdf;
+        Vector3f wi = SampleHenyeyGreenstein(wo, c.g, Point2f(c.u, c.v), &pdf);
+        EXPECT_EQ(wi.x, c.x);
+        EXPECT_EQ(wi.y, c.y);
+        EXPECT_EQ(wi.z, c.z);
+        EXPECT_EQ(pdf, c.pdf);
+    }
+}
+#endif
+
+TEST(Sampling, SampleVisibleWavelengthsUpperBound) {
+    // PowerLightSampler samples u + 2/4 == 1. The CPU inverse retains
+    // the f-suffixed constants even in double mode; don't clamp either end.
+    SampledWavelengths swl = SampledWavelengths::SampleVisible(Float(0.5));
+    EXPECT_EQ(swl[2], SampleVisibleWavelengths(Float(1)));
+    EXPECT_EQ(swl.PDF()[2], VisibleWavelengthsPDF(swl[2]));
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    EXPECT_NEAR(swl[2], 830.00003924720409, 1e-12);
+    EXPECT_EQ(swl.PDF()[2], Float(0));
+    EXPECT_LT(SampleVisibleWavelengths(Float(0)), Lambda_min);
+#else
+    EXPECT_EQ(swl[2], Float(830));
+    EXPECT_GT(swl.PDF()[2], Float(0));
+    EXPECT_EQ(SampleVisibleWavelengths(143.f / 262144), 360.5194091796875f);
+#endif
+}
+
+#ifdef PBRT_FLOAT_AS_DOUBLE
+TEST(Sampling, Binary64Kernels) {
+    // Direct, reflected and multiply reduced phases. The pi/2 reduction
+    // keeps the derivative term that shifts a shadow sample across a cell.
+    EXPECT_EQ(math::sin(0x1.1bb09f82ea109p-2), 0x1.18132bdc44795p-2);
+    EXPECT_EQ(math::cos(0x1.0947875c56bfdp+0), 0x1.04d6fbb67101fp-1);
+    EXPECT_EQ(math::sin(0x1.7de9402361bbap+2), -0x1.3e0dd5fffb2cbp-2);
+    EXPECT_EQ(math::sin(-0x1.53b982c4c4b9fp-4), -0x1.5355d51fa9bb1p-4);
+    EXPECT_EQ(math::log(0x1.d9d97cd4af501p-1), -0x1.3d2c348b9dba6p-4);
+    EXPECT_EQ(math::log(0x1.a394034e8c57ep-2), -0x1.c8d150854c2ddp-1);
+    EXPECT_EQ(math::sin(0x1.1b22994847fe3p+1), 0x1.9a4e85446047bp-1);
+    EXPECT_EQ(math::cos(0x1.29654fa672456p+1), -0x1.5df9903f65303p-1);
+    EXPECT_EQ(math::asin(0x1.f8dfec576e73cp-3), 0x1.fe22323e08c9fp-3);
+    EXPECT_EQ(math::asin(0x1.a43d5bbb253cfp-1), 0x1.ecf101328de24p-1);
+    EXPECT_EQ(math::log(0x1.43372d4a350ccp-3), -0x1.d8a7171b3629cp+0);
+}
+#endif
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Sampling, TriangleHalfChordRounding) {
+    pstd::array<Point3f, 3> v = {{-2, 2.4f, 4}, {1, 2.4f, 4}, {1, 2.4f, 6}};
+    Float pdf;
+    auto b = SampleSphericalTriangle(v, {-.996663392f, -.305417091f, 6.63747692f},
+                                     {.512646735f, .173174515f}, &pdf);
+    EXPECT_EQ(0x1.d0788cp-3f, b[0]);
+    EXPECT_EQ(0x1.063a2ap-1f, b[1]);
+    EXPECT_EQ(0x1.0b4f66p-2f, b[2]);
+    EXPECT_EQ(0x1.638016p+2f, pdf);
+    b = SampleSphericalTriangle(v, {-.782828867f, -.317724258f, 2.02891541f},
+                                {.791018128f, .267517418f}, &pdf);
+    EXPECT_EQ(0x1.24b898p-3f, b[0]);
+    EXPECT_EQ(0x1.0bbc30p-1f, b[1]);
+    EXPECT_EQ(0x1.562b54p-2f, b[2]);
+    EXPECT_EQ(0x1.c74c44p+2f, pdf);
+}
+#endif
+
+#ifndef PBRT_FLOAT_AS_DOUBLE
+TEST(Sampling, VisibleWavelengthRouletteBoundary) {
+    // The third wavelength on the glass path changes the floor throughput
+    // and whether the post-refraction roulette test consumes a draw.
+    EXPECT_EQ(SampleVisibleWavelengths(0x1.64da4p-4f), 0x1.a22adep+8f);
+    EXPECT_EQ(SampleVisibleWavelengths(0x1.2p-20f), 0x1.680042p+8f);
+}
+#endif
+
+TEST(Sampling, VisibleWavelengthDensity) {
+    // The density is used to weight every camera path. Exercise both
+    // signs of the cosh argument, including a mirrored pair around 538 nm.
+    // Keep the compiler from replacing a runtime call with its own cosh.
+    volatile Float center = 538;
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    EXPECT_EQ(SampleVisibleWavelengths(0x1.4p-4), 0x1.9d9d49e1937afp+8);
+    EXPECT_EQ(VisibleWavelengthsPDF(center - 152), 0x1.765188f566cddp-10);
+    EXPECT_EQ(VisibleWavelengthsPDF(center + 138), 0x1.b5fd4344d743fp-10);
+#else
+    EXPECT_EQ(VisibleWavelengthsPDF(center - 175), 0x1.1cbb3cp-10f);
+    EXPECT_EQ(VisibleWavelengthsPDF(center + 166), 0x1.3d8d72p-10f);
+#endif
+    EXPECT_EQ(VisibleWavelengthsPDF(538), 0.0039398042f);
+    for (int offset : {1, 25, 80, 152, 175})
+        EXPECT_EQ(VisibleWavelengthsPDF(center - offset), VisibleWavelengthsPDF(center + offset));
 }
