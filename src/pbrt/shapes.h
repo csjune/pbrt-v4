@@ -296,10 +296,12 @@ class Sphere {
     pstd::optional<ShapeSample> Sample(Point2f u) const;
 
     PBRT_CPU_GPU
-    Float PDF(const Interaction &) const { return 1 / Area(); }
+    Float PDF(const Interaction &) const { return Area() > 0 ? 1 / Area() : 0; }
 
     PBRT_CPU_GPU
     pstd::optional<ShapeSample> Sample(const ShapeSampleContext &ctx, Point2f u) const {
+        if (!(Area() > 0))
+            return {};
         // Sample uniformly on sphere if $\pt{}$ is inside it
         Point3f pCenter = (*renderFromObject)(Point3f(0, 0, 0));
         Point3f pOrigin = ctx.OffsetRayOrigin(pCenter);
@@ -349,6 +351,17 @@ class Sphere {
         Frame samplingFrame = Frame::FromZ(Normalize(pCenter - ctx.p()));
         Normal3f n(samplingFrame.FromLocal(-w));
         Point3f p = pCenter + radius * Point3f(n.x, n.y, n.z);
+        if (!FullSphere()) {
+            // Keep the full cone density. A clipped front hit may expose the back
+            // of the sphere, and a direction missing both roots is a null sample.
+            Vector3f wi = p - ctx.p();
+            if (LengthSquared(wi) == 0)
+                return {};
+            auto hit = Intersect(ctx.SpawnRay(Normalize(wi)));
+            if (!hit)
+                return {};
+            return ShapeSample{hit->intr, 1 / (2 * Pi * oneMinusCosThetaMax)};
+        }
         if (reverseOrientation)
             n *= -1;
 
@@ -371,6 +384,8 @@ class Sphere {
 
     PBRT_CPU_GPU
     Float PDF(const ShapeSampleContext &ctx, Vector3f wi) const {
+        if (!(Area() > 0))
+            return 0;
         Point3f pCenter = (*renderFromObject)(Point3f(0, 0, 0));
         Point3f pOrigin = ctx.OffsetRayOrigin(pCenter);
         if (DistanceSquared(pOrigin, pCenter) <= Sqr(radius)) {
@@ -389,6 +404,9 @@ class Sphere {
 
             return pdf;
         }
+        if (!FullSphere() && !IntersectP(ctx.SpawnRay(wi)))
+            return 0;
+
         // Compute general solid angle sphere PDF
         Float sin2ThetaMax = radius * radius / DistanceSquared(ctx.p(), pCenter);
         Float cosThetaMax = SafeSqrt(1 - sin2ThetaMax);
@@ -401,6 +419,11 @@ class Sphere {
     }
 
   private:
+    PBRT_CPU_GPU
+    bool FullSphere() const {
+        return zMin <= -radius && zMax >= radius && phiMax >= 2 * Pi;
+    }
+
     // Sphere Private Members
     Float radius;
     Float zMin, zMax;
@@ -524,31 +547,43 @@ class Disk {
 
     PBRT_CPU_GPU
     pstd::optional<ShapeSample> Sample(Point2f u) const {
-        Point2f pd = SampleUniformDiskConcentric(u);
-        Point3f pObj(pd.x * radius, pd.y * radius, height);
+        if (!(Area() > 0))
+            return {};
+        Point3f pObj;
+        Float phi, radiusSample;
+        if (innerRadius == 0 && phiMax >= 2 * Pi) {
+            Point2f pd = SampleUniformDiskConcentric(u);
+            pObj = Point3f(pd.x * radius, pd.y * radius, height);
+            phi = math::atan2(pd.y, pd.x);
+            if (phi < 0)
+                phi += 2 * Pi;
+            radiusSample = std::sqrt(Sqr(pObj.x) + Sqr(pObj.y));
+        } else {
+            // Area on an annular sector is uniform in squared radius and azimuth.
+            radiusSample = std::sqrt(Lerp(u.x, Sqr(innerRadius), Sqr(radius)));
+            phi = radiusSample == 0 ? 0 : u.y * phiMax;
+            pObj = Point3f(radiusSample * math::cos(phi), radiusSample * math::sin(phi),
+                           height);
+        }
         Point3fi pi = (*renderFromObject)(Point3fi(pObj));
         Normal3f n = Normalize((*renderFromObject)(Normal3f(0, 0, 1)));
 
         if (reverseOrientation)
             n *= -1;
-        // Compute $(u,v)$ for sampled point on disk
-        Float phi = math::atan2(pd.y, pd.x);
-        if (phi < 0)
-            phi += 2 * Pi;
-        Float radiusSample = std::sqrt(Sqr(pObj.x) + Sqr(pObj.y));
         Point2f uv(phi / phiMax, (radius - radiusSample) / (radius - innerRadius));
 
         return ShapeSample{Interaction(pi, n, uv), 1 / Area()};
     }
 
     PBRT_CPU_GPU
-    Float PDF(const Interaction &) const { return 1 / Area(); }
+    Float PDF(const Interaction &) const { return Area() > 0 ? 1 / Area() : 0; }
 
     PBRT_CPU_GPU
     pstd::optional<ShapeSample> Sample(const ShapeSampleContext &ctx, Point2f u) const {
         // Sample shape by area and compute incident direction _wi_
         pstd::optional<ShapeSample> ss = Sample(u);
-        DCHECK(ss.has_value());
+        if (!ss)
+            return {};
         ss->intr.time = ctx.time;
         Vector3f wi = ss->intr.p() - ctx.p();
         if (LengthSquared(wi) == 0)
@@ -565,6 +600,8 @@ class Disk {
 
     PBRT_CPU_GPU
     Float PDF(const ShapeSampleContext &ctx, Vector3f wi) const {
+        if (!(Area() > 0))
+            return 0;
         // Intersect sample ray with shape geometry
         Ray ray = ctx.SpawnRay(wi);
         pstd::optional<ShapeIntersection> isect = Intersect(ray);
