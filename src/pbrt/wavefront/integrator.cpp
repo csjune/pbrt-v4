@@ -391,8 +391,7 @@ Float WavefrontPathIntegrator::Render() {
                             if (count == 0)
                                 break;
                             if (inspect && cycles.Repeated(rays, count))
-                                ErrorExit("Wavefront ray is cycling through interfaces "
-                                          "without advancing.");
+                                break;
                         }
                     }
                     // Reset queues before tracing rays

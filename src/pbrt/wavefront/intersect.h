@@ -93,6 +93,8 @@ inline PBRT_CPU_GPU void EnqueueWorkAfterIntersection(
         PBRT_DBG("Enqueuing into medium transition queue: pixel index %d \n",
                  r.pixelIndex);
         Ray newRay = intr.SpawnRay(r.ray.d);
+        if (!AlphaRayAdvances(r.ray, newRay.o))
+            return;
         nextRayQueue->PushIndirectRay(newRay, r.depth, r.prevIntrCtx, r.beta, r.r_u,
                                       r.r_l, r.lambda, r.etaScale, r.specularBounce,
                                       r.anyNonSpecularBounces, r.pixelIndex);
@@ -173,6 +175,8 @@ inline PBRT_CPU_GPU void TraceTransmittance(ShadowRayWorkItem sr,
     SampledSpectrum T_ray(1.f);
     SampledSpectrum r_u(1.f), r_l(1.f);
 
+    constexpr int kMaxNullMaterialHops = 1024;
+    int nullHops = 0;
     while (ray.d != Vector3f(0, 0, 0)) {
         PBRT_DBG(
             "Tracing shadow tr shadow ray pixel index %d o %f %f %f d %f %f %f tMax %f\n",
@@ -246,7 +250,16 @@ inline PBRT_CPU_GPU void TraceTransmittance(ShadowRayWorkItem sr,
             // done
             break;
 
-        ray = spawnTo(pLight);
+        if (++nullHops >= kMaxNullMaterialHops) {
+            T_ray = SampledSpectrum(0.f);
+            break;
+        }
+        Ray nextRay = spawnTo(pLight);
+        if (!AlphaRayAdvances(ray, nextRay.o)) {
+            T_ray = SampledSpectrum(0.f);
+            break;
+        }
+        ray = nextRay;
     }
 
     PBRT_DBG("Final T_ray %.9g %.9g %.9g %.9g sr.r_u %.9g %.9g %.9g %.9g "

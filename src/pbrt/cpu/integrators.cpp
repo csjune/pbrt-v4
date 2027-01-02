@@ -305,6 +305,7 @@ void RayIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex, Sampler
 }
 
 // Integrator Utility Functions
+constexpr int kMaxNullMaterialHops = 1024;
 STAT_COUNTER("Intersections/Regular ray intersection tests", nIntersectionTests);
 STAT_COUNTER("Intersections/Shadow ray intersection tests", nShadowTests);
 
@@ -348,6 +349,7 @@ SampledSpectrum Integrator::Tr(const Interaction &p0, const Interaction &p1,
     if (ray.d == Vector3f(0, 0, 0))
         return Tr;
 
+    int nullHops = 0;
     while (true) {
         pstd::optional<ShapeIntersection> si = Intersect(ray, 1 - ShadowEpsilon);
         // Handle opaque surface along ray's path
@@ -396,7 +398,11 @@ SampledSpectrum Integrator::Tr(const Interaction &p0, const Interaction &p1,
         // Generate next ray segment or return final transmittance
         if (!si)
             break;
+        if (++nullHops >= kMaxNullMaterialHops)
+            return SampledSpectrum(0.f);
         ray = si->intr.SpawnRayTo(p1);
+        if (ray.d == Vector3f(0, 0, 0))
+            break;
     }
     PBRT_DBG("%s\n", StringPrintf("Tr from %s to %s = %s", p0.pi, p1.pi, Tr).c_str());
     return Tr / inv_w.Average();
@@ -431,6 +437,7 @@ SampledSpectrum SimplePathIntegrator::Li(RayDifferential ray, SampledWavelengths
     SampledSpectrum L(0.f), beta(1.f);
     bool specularBounce = true;
     int depth = 0;
+    int nullHops = 0;
     while (beta) {
         // Find next _SimplePathIntegrator_ vertex and accumulate contribution
         // Intersect _ray_ with scene
@@ -456,10 +463,13 @@ SampledSpectrum SimplePathIntegrator::Li(RayDifferential ray, SampledWavelengths
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
+            if (++nullHops >= kMaxNullMaterialHops)
+                break;
             specularBounce = true;
             isect.SkipIntersection(&ray, si->tHit);
             continue;
         }
+        nullHops = 0;
 
         // Sample direct illumination if _sampleLights_ is true
         Vector3f wo = -ray.d;
@@ -580,6 +590,7 @@ void LightPathIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex,
         SampledSpectrum sky(0);
         if (auto cr = camera.GenerateRay(sample, lambda)) {
             RayDifferential ray(cr->ray);
+            int nullHops = 0;
             while (true) {
                 auto hit = Intersect(ray);
                 if (!hit) {
@@ -588,6 +599,8 @@ void LightPathIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex,
                     break;
                 }
                 if (hit->intr.material)
+                    break;
+                if (++nullHops >= kMaxNullMaterialHops)
                     break;
                 hit->intr.SkipIntersection(&ray, hit->tHit);
             }
@@ -639,6 +652,7 @@ void LightPathIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex,
 
     // Follow light path and accumulate contributions to image
     int depth = 0;
+    int nullHops = 0;
     // Initialize light path ray and weighted path throughput _beta_
     RayDifferential ray(les->ray);
     SampledSpectrum beta =
@@ -654,9 +668,12 @@ void LightPathIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex,
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
+            if (++nullHops >= kMaxNullMaterialHops)
+                break;
             isect.SkipIntersection(&ray, si->tHit);
             continue;
         }
+        nullHops = 0;
 
         // End path if maximum depth reached
         if (depth == 0 && light.Is<PortalImageInfiniteLight>() &&
@@ -724,6 +741,7 @@ SampledSpectrum PathIntegrator::Li(RayDifferential ray, SampledWavelengths &lamb
     // Declare local variables for _PathIntegrator::Li()_
     SampledSpectrum L(0.f), beta(1.f);
     int depth = 0;
+    int nullHops = 0;
 
     Float p_b, etaScale = 1;
     bool specularBounce = false, anyNonSpecularBounces = false;
@@ -772,10 +790,13 @@ SampledSpectrum PathIntegrator::Li(RayDifferential ray, SampledWavelengths &lamb
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
+            if (++nullHops >= kMaxNullMaterialHops)
+                break;
             specularBounce = true;  // disable MIS if the indirect ray hits a light
             isect.SkipIntersection(&ray, si->tHit);
             continue;
         }
+        nullHops = 0;
 
         // Initialize _visibleSurf_ at first intersection
         if (depth == 0 && visibleSurf) {
@@ -931,6 +952,7 @@ SampledSpectrum SimpleVolPathIntegrator::Li(RayDifferential ray,
     SampledSpectrum L(0.f);
     Float beta = 1.f;
     int depth = 0;
+    int nullHops = 0;
 
     // Terminate secondary wavelengths before starting random walk
     lambda.TerminateSecondary();
@@ -997,8 +1019,10 @@ SampledSpectrum SimpleVolPathIntegrator::Li(RayDifferential ray,
         // Handle terminated and unscattered rays after medium sampling
         if (terminated)
             return L;
-        if (scattered)
+        if (scattered) {
+            nullHops = 0;
             continue;
+        }
         // Add emission to surviving ray
         if (si)
             L += beta * si->intr.Le(-ray.d, lambda);
@@ -1010,9 +1034,11 @@ SampledSpectrum SimpleVolPathIntegrator::Li(RayDifferential ray,
 
         // Handle surface intersection along ray path
         BSDF bsdf = si->intr.GetBSDF(ray, lambda, camera, buf, sampler);
-        if (!bsdf)
+        if (!bsdf) {
+            if (++nullHops >= kMaxNullMaterialHops)
+                break;
             si->intr.SkipIntersection(&ray, si->tHit);
-        else {
+        } else {
             // Report error if BSDF returns a valid sample
             Float uc = sampler.Get1D();
             Point2f u = sampler.Get2D();
@@ -1048,6 +1074,7 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
     SampledSpectrum L(0.f), beta(1.f), r_u(1.f), r_l(1.f);
     bool specularBounce = false, anyNonSpecularBounces = false;
     int depth = 0;
+    int nullHops = 0;
     Float etaScale = 1;
 
     LightSampleContext prevIntrContext;
@@ -1166,8 +1193,10 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
             // Handle terminated, scattered, and unscattered medium rays
             if (terminated || !beta || !r_u)
                 return L;
-            if (scattered)
+            if (scattered) {
+                nullHops = 0;
                 continue;
+            }
 
             if (T_maj[0] == 0)
                 return L;
@@ -1211,9 +1240,12 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
+            if (++nullHops >= kMaxNullMaterialHops)
+                break;
             isect.SkipIntersection(&ray, si->tHit);
             continue;
         }
+        nullHops = 0;
 
         // Initialize _visibleSurf_ at first intersection
         if (depth == 0 && visibleSurf) {
@@ -1296,7 +1328,8 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
             WeightedReservoirSampler<SubsurfaceInteraction> interactionSampler(seed);
             // Intersect BSSRDF sampling ray against the scene geometry
             Interaction base(probeSeg->p0, ray.time, Medium());
-            while (true) {
+            int probeHops = 0;
+            while (probeHops++ < kMaxNullMaterialHops) {
                 Ray r = base.SpawnRayTo(probeSeg->p1);
                 if (r.d == Vector3f(0, 0, 0))
                     break;
@@ -1425,6 +1458,7 @@ SampledSpectrum VolPathIntegrator::SampleLd(const Interaction &intr, const BSDF 
     Ray lightRay = intr.SpawnRayTo(ls->pLight);
     SampledSpectrum T_ray(1.f), r_l(1.f), r_u(1.f);
     pstd::optional<RNG> trackingRNG;
+    int nullHops = 0;
 
     while (lightRay.d != Vector3f(0, 0, 0)) {
         // Trace ray through media to estimate transmittance
@@ -1487,6 +1521,8 @@ SampledSpectrum VolPathIntegrator::SampleLd(const Interaction &intr, const BSDF 
             return SampledSpectrum(0.f);
         if (!si)
             break;
+        if (++nullHops >= kMaxNullMaterialHops)
+            return SampledSpectrum(0.f);
         lightRay = si->intr.SpawnRayTo(ls->pLight);
     }
     // Return path contribution function estimate for direct lighting
@@ -1529,12 +1565,15 @@ SampledSpectrum AOIntegrator::Li(RayDifferential ray, SampledWavelengths &lambda
                                  VisibleSurface *visibleSurface) const {
     // Intersect _ray_ with scene and store intersection in _isect_
     pstd::optional<ShapeIntersection> si;
+    int nullHops = 0;
 retry:
     si = Intersect(ray);
     if (si) {
         SurfaceInteraction &isect = si->intr;
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
+            if (++nullHops >= kMaxNullMaterialHops)
+                return SampledSpectrum(0.f);
             isect.SkipIntersection(&ray, si->tHit);
             goto retry;
         }
@@ -2083,6 +2122,7 @@ int RandomWalk(const Integrator &integrator, SampledWavelengths &lambda,
         return 0;
     // Follow random walk to initialize BDPT path vertices
     int bounces = 0;
+    int nullHops = 0;
     bool anyNonSpecularBounces = false;
     Float pdfFwd = pdf;
     while (true) {
@@ -2181,8 +2221,10 @@ int RandomWalk(const Integrator &integrator, SampledWavelengths &lambda,
 
         if (terminated || !beta)
             return bounces;
-        if (scattered)
+        if (scattered) {
+            nullHops = 0;
             continue;
+        }
         // Handle escaped rays after no medium scattering event
         if (!si) {
             // Capture escaped rays when tracing from the camera
@@ -2199,9 +2241,12 @@ int RandomWalk(const Integrator &integrator, SampledWavelengths &lambda,
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
+            if (++nullHops >= kMaxNullMaterialHops)
+                break;
             isect.SkipIntersection(&ray, si->tHit);
             continue;
         }
+        nullHops = 0;
 
         if (portal && !portal->OnReceiverSide(isect.p()))
             break;
@@ -3190,6 +3235,7 @@ void SPPMIntegrator::Render() {
                 bool specularBounce = true, haveSetVisiblePoint = false;
                 LightSampleContext prevIntrCtx;
                 int depth = 0;
+                int nullHops = 0;
                 while (true) {
                     ++totalPhotonSurfaceInteractions;
                     pstd::optional<ShapeIntersection> si = Intersect(ray);
@@ -3221,9 +3267,12 @@ void SPPMIntegrator::Render() {
                     BSDF bsdf =
                         isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
                     if (!bsdf) {
+                        if (++nullHops >= kMaxNullMaterialHops)
+                            break;
                         isect.SkipIntersection(&ray, si->tHit);
                         continue;
                     }
+                    nullHops = 0;
 
                     ++totalBSDFs;
                     // Add emission from directly visible emissive surfaces to _pixel.Ld_
@@ -3431,6 +3480,7 @@ void SPPMIntegrator::Render() {
 
                 // Follow photon path through scene and record intersections
                 SurfaceInteraction isect;
+                int nullHops = 0;
                 for (int depth = 0; depth < maxDepth; ++depth) {
                     // Intersect photon ray with scene and return if ray escapes
                     pstd::optional<ShapeIntersection> si = Intersect(photonRay);
@@ -3485,10 +3535,13 @@ void SPPMIntegrator::Render() {
                     BSDF photonBSDF = isect.GetBSDF(photonRay, lambda, camera,
                                                    scratchBuffer, &materialSampler);
                     if (!photonBSDF) {
+                        if (++nullHops >= kMaxNullMaterialHops)
+                            break;
                         isect.SkipIntersection(&photonRay, si->tHit);
                         --depth;
                         continue;
                     }
+                    nullHops = 0;
 
                     if (depth == 0 && light.Is<PortalImageInfiniteLight>() &&
                         !light.Cast<PortalImageInfiniteLight>()->OnReceiverSide(isect.p()))

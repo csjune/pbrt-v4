@@ -49,31 +49,42 @@ Bounds3f GeometricPrimitive::Bounds() const {
 
 pstd::optional<ShapeIntersection> GeometricPrimitive::Intersect(const Ray &r,
                                                                 Float tMax) const {
-    pstd::optional<ShapeIntersection> si = shape.Intersect(r, tMax);
-    if (!si)
-        return {};
-    CHECK_LT(si->tHit, 1.001 * tMax);
-    // Test intersection against alpha texture, if present
-    if (alpha) {
-        if (Float a = alpha.Evaluate(si->intr); a < 1) {
-            // Possibly ignore intersection based on stochastic alpha test
-            Float u = (a <= 0) ? 1.f : HashFloat(r.o, r.d, si->tHit);
-            if (u > a) {
-                // Ignore this intersection and trace a new ray
-                Ray rNext = si->intr.SpawnRay(r.d);
-                pstd::optional<ShapeIntersection> siNext =
-                    Intersect(rNext, tMax - si->tHit);
-                if (siNext)
-                    siNext->tHit += si->tHit;
-                return siNext;
+    Ray curRay = r;
+    Float tOffset = 0;
+    Float tRem = tMax;
+    while (true) {
+        pstd::optional<ShapeIntersection> si = shape.Intersect(curRay, tRem);
+        if (!si)
+            return {};
+        CHECK_LT(si->tHit, 1.001 * tRem);
+        // Test intersection against alpha texture, if present
+        if (alpha) {
+            if (Float a = alpha.Evaluate(si->intr); a < 1) {
+                // Possibly ignore intersection based on stochastic alpha test
+                Float u = (a <= 0) ? 1.f : HashFloat(curRay.o, curRay.d, si->tHit);
+                if (u > a) {
+                    // Ignore this intersection and trace a new ray
+                    Ray rNext = si->intr.SpawnRay(curRay.d);
+                    if (!AlphaRayAdvances(curRay, rNext.o))
+                        return {};
+                    tOffset += si->tHit;
+                    tRem -= si->tHit;
+                    if (!(tRem > 0) || !IsFinite(tOffset))
+                        return {};
+                    rNext.medium = curRay.medium;
+                    curRay = rNext;
+                    continue;
+                }
             }
         }
+
+        // Initialize _SurfaceInteraction_ after _Shape_ intersection
+        si->tHit += tOffset;
+        si->intr.SetIntersectionProperties(material, areaLight, &mediumInterface,
+                                           r.medium);
+
+        return si;
     }
-
-    // Initialize _SurfaceInteraction_ after _Shape_ intersection
-    si->intr.SetIntersectionProperties(material, areaLight, &mediumInterface, r.medium);
-
-    return si;
 }
 
 bool GeometricPrimitive::IntersectP(const Ray &r, Float tMax) const {

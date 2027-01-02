@@ -197,6 +197,8 @@ void WavefrontPathIntegrator::SampleMediumInteraction(int wavefrontDepth, int sa
                 Interaction intr(w.pi, w.n, ray.time);
                 intr.mediumInterface = &w.mediumInterface;
                 Ray newRay = intr.SpawnRay(ray.d);
+                if (!AlphaRayAdvances(ray, newRay.o))
+                    return;
                 nextRayQueue->PushIndirectRay(
                     newRay, w.depth, w.prevIntrCtx, beta, r_u, r_l, lambda,
                     w.etaScale, w.specularBounce, w.anyNonSpecularBounces, w.pixelIndex);

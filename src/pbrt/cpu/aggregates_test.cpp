@@ -692,3 +692,66 @@ TEST(Accelerator, FactoriesMatchBruteForce) {
             delete tree.Cast<BVHAggregate>();
     }
 }
+
+TEST(GeometricPrimitive, NonAdvancingAlphaTerminates) {
+    // A triangle at z = denorm_min() hits at t > 0 with barycentrics (0.25, 0.25, 0.5),
+    // whose interpolated pHit.z and pError.z round to 0 so SpawnRay returns (0, 0, 0)
+    // without advancing along +z.
+    const Float eps = std::numeric_limits<Float>::denorm_min();
+    TriangleMesh mesh(Transform(), false, {0, 1, 2},
+                      {{-1, -1, eps}, {1, -1, eps}, {0, 1, eps}}, {}, {}, {}, {},
+                      Allocator());
+    auto tris = Triangle::CreateTriangles(&mesh, Allocator());
+    FloatConstantTexture zeroAlpha(0);
+    GeometricPrimitive prim(tris[0], nullptr, nullptr, {}, &zeroAlpha);
+    Ray ray(Point3f(0, 0, -1), Vector3f(0, 0, 1));
+    EXPECT_FALSE(prim.Intersect(ray, Infinity).has_value());
+    EXPECT_FALSE(prim.IntersectP(ray, Infinity));
+}
+
+TEST(GeometricPrimitive, NaNAlphaIsOpaque) {
+    // Build 9 triangles so both GeometricPrimitive and SIMD/multi-primitive aggregates
+    // evaluate NaN alpha and treat it as opaque (since !(NaN < 1)).
+    std::vector<Point3f> points;
+    std::vector<int> indices, faces;
+    for (int i = 0; i < 9; ++i) {
+        Float x = Float(i * 4);
+        points.push_back({x - 1, -1, 2});
+        points.push_back({x + 1, -1, 2});
+        points.push_back({x, 1, 2});
+        indices.push_back(3 * i);
+        indices.push_back(3 * i + 1);
+        indices.push_back(3 * i + 2);
+        faces.push_back(i + 1);
+    }
+    TriangleMesh mesh(Transform(), false, indices, points, {}, {}, {}, faces,
+                      Allocator());
+    auto tris = Triangle::CreateTriangles(&mesh, Allocator());
+    FloatConstantTexture nanAlpha(std::numeric_limits<Float>::quiet_NaN());
+    std::vector<GeometricPrimitive> storage;
+    std::vector<Primitive> prims;
+    storage.reserve(tris.size());
+    for (Shape s : tris) {
+        storage.emplace_back(s, nullptr, nullptr, MediumInterface(), &nanAlpha);
+        prims.push_back(&storage.back());
+    }
+    BVHAggregate bvh(prims, 1);
+    KdTreeAggregate kd(prims);
+    for (int i = 0; i < 9; ++i) {
+        Ray ray(Point3f(Float(i * 4), 0, 0), Vector3f(0, 0, 1));
+        auto h0 = storage[i].Intersect(ray, Infinity);
+        ASSERT_TRUE(h0.has_value()) << i;
+        EXPECT_EQ(2, h0->tHit);
+        EXPECT_TRUE(storage[i].IntersectP(ray, Infinity));
+
+        auto hb = bvh.Intersect(ray, Infinity);
+        ASSERT_TRUE(hb.has_value()) << i;
+        EXPECT_EQ(2, hb->tHit);
+        EXPECT_TRUE(bvh.IntersectP(ray, Infinity));
+
+        auto hk = kd.Intersect(ray, Infinity);
+        ASSERT_TRUE(hk.has_value()) << i;
+        EXPECT_EQ(2, hk->tHit);
+        EXPECT_TRUE(kd.IntersectP(ray, Infinity));
+    }
+}

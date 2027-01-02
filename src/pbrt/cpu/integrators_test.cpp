@@ -1817,3 +1817,77 @@ TEST(Integrator, ShortOpaqueSegment) {
     EXPECT_EQ(1, integrator.Tr(a, a, lambda, Sampler())[0]);
     EXPECT_EQ(1, integrator.Tr(a, Interaction(ray(1), Point2f()), lambda, Sampler())[0]);
 }
+
+TEST(Integrator, CoplanarNullMaterialHopsTerminates) {
+    // Two coplanar Material "interface" triangles at z = +denorm_min() (and a pair at
+    // -denorm_min()) trap SkipIntersection / SpawnRay at z = 0 without advancing.
+#ifdef PBRT_FLOAT_AS_DOUBLE
+    const std::string eps = "4.9406564584124654e-324";
+#else
+    const std::string eps = "1.401298464324817e-45";
+#endif
+    auto makeScene = [&](const std::string &integratorLine) {
+        return StringPrintf(R"(
+LookAt 0 0 -2  0 0 0  0 1 0
+Camera "perspective" "float fov" 10
+Sampler "independent" "integer pixelsamples" 1
+Film "rgb" "integer xresolution" 2 "integer yresolution" 2 "string filename" "$OUT$"
+PixelFilter "box"
+%s
+WorldBegin
+LightSource "infinite" "spectrum L" [300 1 800 1]
+Material "interface"
+Shape "trianglemesh" "integer indices" [0 1 2  3 4 5  6 7 8  9 10 11]
+  "point3 P" [
+    -10 -10  %s   10 -10  %s   0  20  %s
+    -10  10  %s   10  10  %s   0 -20  %s
+    -10 -10 -%s   10 -10 -%s   0  20 -%s
+    -10  10 -%s   10  10 -%s   0 -20 -%s
+  ]
+)",
+                            integratorLine, eps, eps, eps, eps, eps, eps, eps, eps, eps,
+                            eps, eps, eps);
+    };
+
+    // CPU integrators
+    const std::pair<const char *, const char *> cpuCases[] = {
+        {"path", R"(Integrator "path" "integer maxdepth" 2)"},
+        {"volpath", R"(Integrator "volpath" "integer maxdepth" 2)"},
+        {"lightpath", R"(Integrator "lightpath" "integer maxdepth" 2)"},
+        {"bdpt", R"(Integrator "bdpt" "integer maxdepth" 2)"},
+        {"sppm", R"(Integrator "sppm" "integer maxdepth" 2 "integer photonsperiteration" 8)"},
+        {"simplevolpath", R"(Integrator "simplevolpath" "integer maxdepth" 2)"},
+        {"ao", R"(Integrator "ambientocclusion")"},
+    };
+    for (auto [name, line] : cpuCases) {
+        Image img = RenderTestScene(
+            makeScene(line), inTestDir(StringPrintf("coplanar_null_%s.pfm", name)), false);
+        EXPECT_EQ(Point2i(2, 2), img.Resolution()) << name;
+    }
+
+    // Wavefront integrator
+    {
+        Image img = RenderTestScene(
+            makeScene(R"(Integrator "volpath" "integer maxdepth" 2)"),
+            inTestDir("coplanar_null_wf.pfm"), true);
+        EXPECT_EQ(Point2i(2, 2), img.Resolution());
+    }
+
+    // Direct Integrator::Tr through coplanar null-material triangles
+    {
+        const Float e = std::numeric_limits<Float>::denorm_min();
+        TriangleMesh mesh(Transform(), false, {0, 1, 2, 3, 4, 5},
+                          {{-10, -10, e}, {10, -10, e}, {0, 20, e},
+                           {-10, 10, e}, {10, 10, e}, {0, -20, e}},
+                          {}, {}, {}, {}, Allocator());
+        auto shapes = Triangle::CreateTriangles(&mesh, Allocator());
+        SimplePrimitive p0(shapes[0], nullptr), p1(shapes[1], nullptr);
+        BVHAggregate bvh({&p0, &p1}, 1);
+        RandomWalkIntegrator integrator(1, Camera(), Sampler(), &bvh, {});
+        Interaction a(Point3f(0, 0, -1), Point2f()), b(Point3f(0, 0, 1), Point2f());
+        auto lambda = SampledWavelengths::SampleUniform(.5f);
+        IndependentSampler sampler(1);
+        SampledSpectrum tr = integrator.Tr(a, b, lambda, &sampler);
+        EXPECT_FALSE(tr.HasNaNs());
+    }
+}

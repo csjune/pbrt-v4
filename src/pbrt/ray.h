@@ -107,6 +107,21 @@ PBRT_CPU_GPU inline Ray SpawnRayTo(Point3fi pFrom, Normal3f nFrom, Float time,
     return Ray(pf, pt - pf, time);
 }
 
+// A small step may not change a large remaining distance. Require strictly
+// forward motion of the origin instead, scaling only to keep the dot finite.
+PBRT_CPU_GPU inline bool AlphaRayAdvances(const Ray &ray, Point3f nextOrigin) {
+    Vector3f step = nextOrigin - ray.o;
+    Float ss = GeometryScale(MaxComponentValue(Abs(step)));
+    Float ds = GeometryScale(MaxComponentValue(Abs(ray.d)));
+    if (!IsFinite(ss) || !IsFinite(ds))
+        return false;
+    if (ss != 1)
+        step /= ss;
+    Vector3f d = ds != 1 ? ray.d / ds : ray.d;
+    Float forward = Dot(step, d);
+    return forward > 0 && IsFinite(forward);
+}
+
 }  // namespace pbrt
 
 #endif  // PBRT_RAY_H

@@ -99,7 +99,9 @@ void CPUAggregate::IntersectOneRandom(
 
         WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
         Interaction base(w.p0, w.time, Medium());
-        while (true) {
+        constexpr int kMaxNullMaterialHops = 1024;
+        int probeHops = 0;
+        while (probeHops++ < kMaxNullMaterialHops) {
             Ray r = base.SpawnRayTo(w.p1);
             if (r.d == Vector3f(0, 0, 0))
                 break;
