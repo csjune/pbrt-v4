@@ -99,18 +99,19 @@ void CPUAggregate::IntersectOneRandom(
 
         WeightedReservoirSampler<SubsurfaceInteraction> wrs(seed);
         Interaction base(w.p0, w.time, Medium());
-        constexpr int kMaxNullMaterialHops = 1024;
+        Ray r = base.SpawnRayTo(w.p1);
+        constexpr int kMaxNullMaterialHops = 65536;
         int probeHops = 0;
-        while (probeHops++ < kMaxNullMaterialHops) {
-            Ray r = base.SpawnRayTo(w.p1);
-            if (r.d == Vector3f(0, 0, 0))
-                break;
+        while (r.d != Vector3f(0, 0, 0) && probeHops++ < kMaxNullMaterialHops) {
             pstd::optional<ShapeIntersection> si = aggregate.Intersect(r, 1);
             if (!si)
                 break;
-            base = si->intr;
             if (si->intr.material == w.material)
                 wrs.Add(SubsurfaceInteraction(si->intr), 1.f);
+            Ray nextR = si->intr.SpawnRayTo(w.p1);
+            if (!AlphaRayAdvances(r, nextR.o))
+                break;
+            r = nextR;
         }
 
         if (wrs.HasSample()) {

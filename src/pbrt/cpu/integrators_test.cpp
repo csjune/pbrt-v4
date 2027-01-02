@@ -1890,4 +1890,87 @@ Shape "trianglemesh" "integer indices" [0 1 2  3 4 5  6 7 8  9 10 11]
         SampledSpectrum tr = integrator.Tr(a, b, lambda, &sampler);
         EXPECT_FALSE(tr.HasNaNs());
     }
+
+    // 1030 distinct advancing Material "interface" planes (> old 1024 cap, matching
+    // check_transport_cli.py empty=1027) must transmit light identically to 1 plane.
+    {
+        auto makeAdvancingScene = [&](const char *integratorLine, int layers) {
+            std::string indices, points;
+            for (int i = 0; i < layers; ++i) {
+                int base = i * 3;
+                double z = -1.0 + 0.001 * i;
+                indices += StringPrintf("%d %d %d ", base, base + 1, base + 2);
+                points += StringPrintf("-10 -10 %.6f 10 -10 %.6f 0 20 %.6f ", z, z, z);
+            }
+            return StringPrintf(R"(
+LookAt 0 0 -2  0 0 0  0 1 0
+Camera "perspective" "float fov" 10
+Sampler "independent" "integer pixelsamples" 1
+Film "rgb" "integer xresolution" 1 "integer yresolution" 1 "string filename" "$OUT$"
+PixelFilter "box"
+%s
+WorldBegin
+LightSource "infinite" "spectrum L" [300 1 800 1]
+Material "interface"
+Shape "trianglemesh" "integer indices" [%s] "point3 P" [%s]
+)",
+                                integratorLine, indices, points);
+        };
+        const std::pair<const char *, const char *> advancingCases[] = {
+            {"path", R"(Integrator "path" "integer maxdepth" 3)"},
+            {"volpath", R"(Integrator "volpath" "integer maxdepth" 3)"},
+            {"bdpt", R"(Integrator "bdpt" "integer maxdepth" 3)"},
+        };
+        for (auto [name, line] : advancingCases) {
+            Image first = RenderTestScene(
+                makeAdvancingScene(line, 1),
+                inTestDir(StringPrintf("advancing_null_1_%s.pfm", name)), false);
+            Image deep = RenderTestScene(
+                makeAdvancingScene(line, 1030),
+                inTestDir(StringPrintf("advancing_null_1030_%s.pfm", name)), false);
+            Float firstMean = AvgAll(first);
+            Float deepMean = AvgAll(deep);
+            EXPECT_GT(firstMean, 0) << name;
+            EXPECT_EQ(firstMean, deepMean) << name;
+        }
+        Image wfFirst = RenderTestScene(
+            makeAdvancingScene(R"(Integrator "volpath" "integer maxdepth" 3)", 1),
+            inTestDir("advancing_null_1_wf.pfm"), true);
+        Image wfDeep = RenderTestScene(
+            makeAdvancingScene(R"(Integrator "volpath" "integer maxdepth" 3)", 1030),
+            inTestDir("advancing_null_1030_wf.pfm"), true);
+        EXPECT_GT(AvgAll(wfFirst), 0);
+        EXPECT_EQ(AvgAll(wfFirst), AvgAll(wfDeep));
+
+        // Direct Integrator::Tr through 1030 advancing null-material planes
+        std::vector<int> idx;
+        std::vector<Point3f> pts;
+        for (int i = 0; i < 1030; ++i) {
+            Float z = Float(-1.0 + 0.001 * i);
+            int base = i * 3;
+            idx.push_back(base);
+            idx.push_back(base + 1);
+            idx.push_back(base + 2);
+            pts.push_back(Point3f(-10, -10, z));
+            pts.push_back(Point3f(10, -10, z));
+            pts.push_back(Point3f(0, 20, z));
+        }
+        TriangleMesh mesh(Transform(), false, idx, pts, {}, {}, {}, {}, Allocator());
+        auto shapes = Triangle::CreateTriangles(&mesh, Allocator());
+        std::vector<SimplePrimitive> storage;
+        storage.reserve(shapes.size());
+        std::vector<Primitive> prims;
+        prims.reserve(shapes.size());
+        for (Shape s : shapes) {
+            storage.emplace_back(s, nullptr);
+            prims.push_back(&storage.back());
+        }
+        BVHAggregate bvh(std::move(prims), 1);
+        RandomWalkIntegrator integrator(1, Camera(), Sampler(), &bvh, {});
+        Interaction a(Point3f(0, 0, -1.5), Point2f()), b(Point3f(0, 0, 1.5), Point2f());
+        auto lambda = SampledWavelengths::SampleUniform(.5f);
+        IndependentSampler sampler(1);
+        SampledSpectrum tr = integrator.Tr(a, b, lambda, &sampler);
+        EXPECT_EQ(Float(1), tr[0]);
+    }
 }

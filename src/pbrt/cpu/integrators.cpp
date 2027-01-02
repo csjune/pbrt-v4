@@ -305,7 +305,30 @@ void RayIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex, Sampler
 }
 
 // Integrator Utility Functions
-constexpr int kMaxNullMaterialHops = 1024;
+constexpr int kMaxNullMaterialHops = 65536;
+
+static inline bool SkipNullIntersection(const SurfaceInteraction &isect,
+                                        RayDifferential *ray, Float tHit,
+                                        int *nullHops) {
+    if (++(*nullHops) >= kMaxNullMaterialHops)
+        return false;
+    Ray prevRay = *ray;
+    isect.SkipIntersection(ray, tHit);
+    return AlphaRayAdvances(prevRay, ray->o);
+}
+
+static inline bool AdvanceNullSegment(const SurfaceInteraction &isect,
+                                      const Interaction &target, Ray *ray,
+                                      int *nullHops) {
+    if (++(*nullHops) >= kMaxNullMaterialHops)
+        return false;
+    Ray nextRay = isect.SpawnRayTo(target);
+    if (!AlphaRayAdvances(*ray, nextRay.o))
+        return false;
+    *ray = nextRay;
+    return true;
+}
+
 STAT_COUNTER("Intersections/Regular ray intersection tests", nIntersectionTests);
 STAT_COUNTER("Intersections/Shadow ray intersection tests", nShadowTests);
 
@@ -398,9 +421,8 @@ SampledSpectrum Integrator::Tr(const Interaction &p0, const Interaction &p1,
         // Generate next ray segment or return final transmittance
         if (!si)
             break;
-        if (++nullHops >= kMaxNullMaterialHops)
+        if (!AdvanceNullSegment(si->intr, p1, &ray, &nullHops))
             return SampledSpectrum(0.f);
-        ray = si->intr.SpawnRayTo(p1);
         if (ray.d == Vector3f(0, 0, 0))
             break;
     }
@@ -463,10 +485,9 @@ SampledSpectrum SimplePathIntegrator::Li(RayDifferential ray, SampledWavelengths
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
-            if (++nullHops >= kMaxNullMaterialHops)
-                break;
             specularBounce = true;
-            isect.SkipIntersection(&ray, si->tHit);
+            if (!SkipNullIntersection(isect, &ray, si->tHit, &nullHops))
+                break;
             continue;
         }
         nullHops = 0;
@@ -600,9 +621,8 @@ void LightPathIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex,
                 }
                 if (hit->intr.material)
                     break;
-                if (++nullHops >= kMaxNullMaterialHops)
+                if (!SkipNullIntersection(hit->intr, &ray, hit->tHit, &nullHops))
                     break;
-                hit->intr.SkipIntersection(&ray, hit->tHit);
             }
         }
         film.AddSample(pPixel, sky, lambda, nullptr, sample.filterWeight);
@@ -668,9 +688,8 @@ void LightPathIntegrator::EvaluatePixelSample(Point2i pPixel, int sampleIndex,
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
-            if (++nullHops >= kMaxNullMaterialHops)
+            if (!SkipNullIntersection(isect, &ray, si->tHit, &nullHops))
                 break;
-            isect.SkipIntersection(&ray, si->tHit);
             continue;
         }
         nullHops = 0;
@@ -790,10 +809,9 @@ SampledSpectrum PathIntegrator::Li(RayDifferential ray, SampledWavelengths &lamb
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
-            if (++nullHops >= kMaxNullMaterialHops)
-                break;
             specularBounce = true;  // disable MIS if the indirect ray hits a light
-            isect.SkipIntersection(&ray, si->tHit);
+            if (!SkipNullIntersection(isect, &ray, si->tHit, &nullHops))
+                break;
             continue;
         }
         nullHops = 0;
@@ -1035,9 +1053,8 @@ SampledSpectrum SimpleVolPathIntegrator::Li(RayDifferential ray,
         // Handle surface intersection along ray path
         BSDF bsdf = si->intr.GetBSDF(ray, lambda, camera, buf, sampler);
         if (!bsdf) {
-            if (++nullHops >= kMaxNullMaterialHops)
+            if (!SkipNullIntersection(si->intr, &ray, si->tHit, &nullHops))
                 break;
-            si->intr.SkipIntersection(&ray, si->tHit);
         } else {
             // Report error if BSDF returns a valid sample
             Float uc = sampler.Get1D();
@@ -1240,9 +1257,8 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
-            if (++nullHops >= kMaxNullMaterialHops)
+            if (!SkipNullIntersection(isect, &ray, si->tHit, &nullHops))
                 break;
-            isect.SkipIntersection(&ray, si->tHit);
             continue;
         }
         nullHops = 0;
@@ -1328,17 +1344,18 @@ SampledSpectrum VolPathIntegrator::Li(RayDifferential ray, SampledWavelengths &l
             WeightedReservoirSampler<SubsurfaceInteraction> interactionSampler(seed);
             // Intersect BSSRDF sampling ray against the scene geometry
             Interaction base(probeSeg->p0, ray.time, Medium());
+            Ray r = base.SpawnRayTo(probeSeg->p1);
             int probeHops = 0;
-            while (probeHops++ < kMaxNullMaterialHops) {
-                Ray r = base.SpawnRayTo(probeSeg->p1);
-                if (r.d == Vector3f(0, 0, 0))
-                    break;
+            while (r.d != Vector3f(0, 0, 0) && probeHops++ < kMaxNullMaterialHops) {
                 pstd::optional<ShapeIntersection> si = Intersect(r, 1);
                 if (!si)
                     break;
-                base = si->intr;
                 if (si->intr.material == isect.material)
                     interactionSampler.Add(SubsurfaceInteraction(si->intr), 1.f);
+                Ray nextR = si->intr.SpawnRayTo(probeSeg->p1);
+                if (!AlphaRayAdvances(r, nextR.o))
+                    break;
+                r = nextR;
             }
 
             if (!interactionSampler.HasSample())
@@ -1521,9 +1538,8 @@ SampledSpectrum VolPathIntegrator::SampleLd(const Interaction &intr, const BSDF 
             return SampledSpectrum(0.f);
         if (!si)
             break;
-        if (++nullHops >= kMaxNullMaterialHops)
+        if (!AdvanceNullSegment(si->intr, ls->pLight, &lightRay, &nullHops))
             return SampledSpectrum(0.f);
-        lightRay = si->intr.SpawnRayTo(ls->pLight);
     }
     // Return path contribution function estimate for direct lighting
     r_l *= r_p * p_l;
@@ -1572,9 +1588,8 @@ retry:
         SurfaceInteraction &isect = si->intr;
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
-            if (++nullHops >= kMaxNullMaterialHops)
+            if (!SkipNullIntersection(isect, &ray, si->tHit, &nullHops))
                 return SampledSpectrum(0.f);
-            isect.SkipIntersection(&ray, si->tHit);
             goto retry;
         }
 
@@ -2241,9 +2256,8 @@ int RandomWalk(const Integrator &integrator, SampledWavelengths &lambda,
         // Get BSDF and skip over medium boundaries
         BSDF bsdf = isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
         if (!bsdf) {
-            if (++nullHops >= kMaxNullMaterialHops)
+            if (!SkipNullIntersection(isect, &ray, si->tHit, &nullHops))
                 break;
-            isect.SkipIntersection(&ray, si->tHit);
             continue;
         }
         nullHops = 0;
@@ -3267,9 +3281,8 @@ void SPPMIntegrator::Render() {
                     BSDF bsdf =
                         isect.GetBSDF(ray, lambda, camera, scratchBuffer, sampler);
                     if (!bsdf) {
-                        if (++nullHops >= kMaxNullMaterialHops)
+                        if (!SkipNullIntersection(isect, &ray, si->tHit, &nullHops))
                             break;
-                        isect.SkipIntersection(&ray, si->tHit);
                         continue;
                     }
                     nullHops = 0;
@@ -3535,9 +3548,8 @@ void SPPMIntegrator::Render() {
                     BSDF photonBSDF = isect.GetBSDF(photonRay, lambda, camera,
                                                    scratchBuffer, &materialSampler);
                     if (!photonBSDF) {
-                        if (++nullHops >= kMaxNullMaterialHops)
+                        if (!SkipNullIntersection(isect, &photonRay, si->tHit, &nullHops))
                             break;
-                        isect.SkipIntersection(&photonRay, si->tHit);
                         --depth;
                         continue;
                     }

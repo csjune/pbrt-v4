@@ -175,7 +175,7 @@ inline PBRT_CPU_GPU void TraceTransmittance(ShadowRayWorkItem sr,
     SampledSpectrum T_ray(1.f);
     SampledSpectrum r_u(1.f), r_l(1.f);
 
-    constexpr int kMaxNullMaterialHops = 1024;
+    constexpr int kMaxNullMaterialHops = 65536;
     int nullHops = 0;
     while (ray.d != Vector3f(0, 0, 0)) {
         PBRT_DBG(
