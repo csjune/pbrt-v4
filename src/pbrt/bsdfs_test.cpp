@@ -14,6 +14,7 @@
 #include <pbrt/pbrt.h>
 
 #include <pbrt/bsdf.h>
+#include <pbrt/measured.h>
 #include <pbrt/interaction.h>
 #include <pbrt/materials.h>
 #include <pbrt/options.h>
@@ -1793,4 +1794,77 @@ TEST(BxDF, DiagnosticsSeparateLobesAndTransport) {
     EXPECT_NE(conductor.find("eta: [ 0.75"), std::string::npos);
     EXPECT_NE(conductor.find("k: [ 2.5"), std::string::npos);
     EXPECT_EQ(ToString(metal.Flags()).find("Transmission"), std::string::npos);
+}
+
+TEST(MeasuredBxDF, RejectsMalformedTensorFilesCleanly) {
+    struct TensorFieldSpec {
+        std::string name;
+        uint8_t dtype;
+        uint64_t offset;
+        std::vector<uint64_t> shape;
+    };
+    auto writeTensor = [](const std::string &path,
+                          const std::vector<TensorFieldSpec> &fields,
+                          const std::string &payload) {
+        FILE *f = fopen(path.c_str(), "wb");
+        if (!f)
+            return false;
+        const char magic[12] = "tensor_file";
+        const uint8_t ver[2] = {1, 0};
+        uint32_t nf = uint32_t(fields.size());
+        fwrite(magic, 1, 12, f);
+        fwrite(ver, 1, 2, f);
+        fwrite(&nf, sizeof(nf), 1, f);
+        for (const auto &fld : fields) {
+            uint16_t nlen = uint16_t(fld.name.size());
+            uint16_t ndim = uint16_t(fld.shape.size());
+            fwrite(&nlen, sizeof(nlen), 1, f);
+            fwrite(fld.name.data(), 1, nlen, f);
+            fwrite(&ndim, sizeof(ndim), 1, f);
+            fwrite(&fld.dtype, sizeof(fld.dtype), 1, f);
+            fwrite(&fld.offset, sizeof(fld.offset), 1, f);
+            for (uint64_t d : fld.shape)
+                fwrite(&d, sizeof(d), 1, f);
+        }
+        if (!payload.empty())
+            fwrite(payload.data(), 1, payload.size(), f);
+        fclose(f);
+        return true;
+    };
+
+    pstd::pmr::monotonic_buffer_resource arena;
+    Allocator alloc(&arena);
+    const std::string path = "test_malformed_rgl.bsdf";
+    (void)remove(path.c_str());
+
+    // 1. Missing required fields must return nullptr cleanly (no CHECK abort).
+    ASSERT_TRUE(writeTensor(path, {{"theta_i", 10 /* Float32 */, 0, {1}}},
+                            std::string(16, '\0')));
+    EXPECT_EQ(MeasuredBxDFData::Create(path, alloc), nullptr);
+
+    // 2. Zero dimension must be rejected cleanly.
+    ASSERT_TRUE(writeTensor(path, {{"theta_i", 10, 0, {0}}}, std::string(16, '\0')));
+    EXPECT_EQ(MeasuredBxDFData::Create(path, alloc), nullptr);
+
+    // 3. Overflowing product (total_size *= shape[j] wraparound -> tiny alloc -> OOB).
+    ASSERT_TRUE(writeTensor(
+        path, {{"theta_i", 10, 0, {uint64_t(1) << 31, uint64_t(1) << 31}}},
+        std::string(16, '\0')));
+    EXPECT_EQ(MeasuredBxDFData::Create(path, alloc), nullptr);
+
+    // 4. Out-of-bounds offset past EOF.
+    ASSERT_TRUE(writeTensor(path, {{"theta_i", 10, uint64_t(1) << 40, {1}}},
+                            std::string(16, '\0')));
+    EXPECT_EQ(MeasuredBxDFData::Create(path, alloc), nullptr);
+
+    // 5. Truncated / bad magic file.
+    {
+        FILE *f = fopen(path.c_str(), "wb");
+        ASSERT_NE(f, nullptr);
+        fwrite("not_a_tensor", 1, 12, f);
+        fclose(f);
+    }
+    EXPECT_EQ(MeasuredBxDFData::Create(path, alloc), nullptr);
+
+    (void)remove(path.c_str());
 }

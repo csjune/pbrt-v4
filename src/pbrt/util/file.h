@@ -16,7 +16,9 @@ namespace pbrt {
 
 namespace detail {
 // Decode a complete sequence of gzip members. No partial result on failure.
-pstd::optional<std::string> DecompressGzip(const std::string &compressed);
+pstd::optional<std::string> DecompressGzip(
+    const std::string &compressed,
+    size_t maxOutputBytes = 512ull * 1024ull * 1024ull);
 }  // namespace detail
 
 // File and Filename Function Declarations

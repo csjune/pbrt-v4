@@ -20,6 +20,7 @@
 #include <nanovdb/util/GridBuilder.h>
 #define NANOVDB_USE_ZIP 1
 #include <nanovdb/util/IO.h>
+#include <pbrt/util/nanovdb_validate.h>
 
 #include <algorithm>
 #include <cmath>
@@ -1196,4 +1197,173 @@ TEST(Medium, DiagnosticsIdentifyBoundaryAndPhase) {
     EXPECT_EQ(mp.sigma_s[0], 1.5f);
     EXPECT_NE(mp.phase.ToString().find("HGPhaseFunction g: -0.375"), std::string::npos);
     EXPECT_NE(description.find(mp.phase.ToString()), std::string::npos);
+}
+
+TEST(NanoVDBMedium, ValidatesOffsetsAndRejectsCorruptStreams) {
+    // Build a valid grid with root -> upper -> lower -> leaf nodes.
+    nanovdb::GridBuilder<float> builder(0.f);
+    builder.setGridClass(nanovdb::GridClass::FogVolume);
+    auto edit = builder.getAccessor();
+    edit.setValue(nanovdb::Coord(0, 0, 0), 1.f);
+    edit.setValue(nanovdb::Coord(17, 3, 5), 2.5f);
+    auto validHandle = builder.getHandle<nanovdb::AbsDiff, NanoVDBBuffer>(
+        1.0, nanovdb::Vec3d(0, 0, 0), "density");
+    const char *vErr = nullptr;
+    ASSERT_TRUE(nanovdb_safe::validateGridBuffer<float>(
+        validHandle.data(), validHandle.size(), &vErr));
+    EXPECT_NE(nanovdb_safe::safeGetGrid<float>(validHandle), nullptr);
+
+    // Helper: make a 32-byte-aligned mutable copy of the valid grid buffer.
+    auto makeCopy = [&]() {
+        NanoVDBBuffer buf(validHandle.size());
+        std::memcpy(buf.data(), validHandle.data(), validHandle.size());
+        return buf;
+    };
+
+    // 1. Corrupt TreeData::mNodeOffset[3] (root offset OOB and misaligned).
+    {
+        auto buf = makeCopy();
+        auto *td = reinterpret_cast<nanovdb::TreeData<3> *>(buf.data() +
+                                                            sizeof(nanovdb::GridData));
+        td->mNodeOffset[3] = buf.size() + 64;
+        EXPECT_FALSE(
+            nanovdb_safe::validateGridBuffer<float>(buf.data(), buf.size(), &vErr));
+
+        td->mNodeOffset[3] = sizeof(nanovdb::TreeData<3>) + 8;  // misaligned
+        EXPECT_FALSE(
+            nanovdb_safe::validateGridBuffer<float>(buf.data(), buf.size(), &vErr));
+    }
+
+    // 2. Corrupt RootData::mTableSize (12 GiB tile table DoS).
+    {
+        auto buf = makeCopy();
+        auto *td = reinterpret_cast<nanovdb::TreeData<3> *>(buf.data() +
+                                                            sizeof(nanovdb::GridData));
+        auto *root = reinterpret_cast<nanovdb::FloatGrid::TreeType::RootType::DataType *>(
+            buf.data() + sizeof(nanovdb::GridData) + td->mNodeOffset[3]);
+        root->mTableSize = 0x10000000u;
+        EXPECT_FALSE(
+            nanovdb_safe::validateGridBuffer<float>(buf.data(), buf.size(), &vErr));
+    }
+
+    // 3. Corrupt root tile.child (OOB positive, OOB negative, INT64_MIN, misaligned).
+    for (int64_t badOff :
+         {int64_t(1LL << 40), int64_t(-1048576), std::numeric_limits<int64_t>::min(),
+          int64_t(sizeof(nanovdb::FloatGrid::TreeType::RootType::DataType) + 4)}) {
+        auto buf = makeCopy();
+        auto *td = reinterpret_cast<nanovdb::TreeData<3> *>(buf.data() +
+                                                            sizeof(nanovdb::GridData));
+        auto *root = reinterpret_cast<nanovdb::FloatGrid::TreeType::RootType::DataType *>(
+            buf.data() + sizeof(nanovdb::GridData) + td->mNodeOffset[3]);
+        ASSERT_GT(root->mTableSize, 0u);
+        root->tile(0)->child = badOff;
+        EXPECT_FALSE(
+            nanovdb_safe::validateGridBuffer<float>(buf.data(), buf.size(), &vErr));
+    }
+
+    // 4. Corrupt upper internal node child pointer and lower internal node child pointer.
+    {
+        auto buf = makeCopy();
+        auto *td = reinterpret_cast<nanovdb::TreeData<3> *>(buf.data() +
+                                                            sizeof(nanovdb::GridData));
+        auto *root = reinterpret_cast<nanovdb::FloatGrid::TreeType::RootType::DataType *>(
+            buf.data() + sizeof(nanovdb::GridData) + td->mNodeOffset[3]);
+        auto *n2 = root->getChild(root->tile(0))->data();
+        uint32_t idx2 = 0;
+        for (; idx2 < n2->mChildMask.bitCount(); ++idx2)
+            if (n2->mChildMask.isOn(idx2))
+                break;
+        ASSERT_LT(idx2, n2->mChildMask.bitCount());
+        int64_t orig2 = n2->mTable[idx2].child;
+        n2->mTable[idx2].child = int64_t(1LL << 38);
+        EXPECT_FALSE(
+            nanovdb_safe::validateGridBuffer<float>(buf.data(), buf.size(), &vErr));
+        n2->mTable[idx2].child = orig2;
+
+        auto *n1 = n2->getChild(idx2)->data();
+        uint32_t idx1 = 0;
+        for (; idx1 < n1->mChildMask.bitCount(); ++idx1)
+            if (n1->mChildMask.isOn(idx1))
+                break;
+        ASSERT_LT(idx1, n1->mChildMask.bitCount());
+        n1->mTable[idx1].child = int64_t(1LL << 38);
+        EXPECT_FALSE(
+            nanovdb_safe::validateGridBuffer<float>(buf.data(), buf.size(), &vErr));
+    }
+
+    // 5. IO stream guards: negative fileSize (backward-seek loop), zero fileSize,
+    //    out-of-range fileSize, huge nameSize, huge gridSize DoS.
+    std::string tmpPath = StringPrintf("nvdb-sec-test-%d.nvdb", getpid());
+    (void)RemoveFile(tmpPath);
+    nanovdb::io::writeGrid(tmpPath, validHandle, nanovdb::io::Codec::NONE);
+    const std::string validBytes = ReadFileContents(tmpPath);
+    ASSERT_GT(validBytes.size(),
+              sizeof(nanovdb::io::Header) + sizeof(nanovdb::io::MetaData));
+
+    auto tryReadBytes = [&](const std::string &bytes, const std::string &gridName,
+                            std::string *err) {
+        EXPECT_TRUE(WriteFileContents(tmpPath, bytes));
+        auto h = nanovdb_safe::tryReadGrid<NanoVDBBuffer>(tmpPath, gridName, err);
+        (void)RemoveFile(tmpPath);
+        return h;
+    };
+
+    // Verify valid round-trip works cleanly.
+    {
+        std::string err;
+        auto h = tryReadBytes(validBytes, "density", &err);
+        EXPECT_TRUE(err.empty()) << err;
+        EXPECT_TRUE(bool(h));
+    }
+
+    // Negative fileSize (bit 63 set) when skipping a non-matching grid name must fail
+    // immediately instead of seeking backwards in an infinite loop.
+    {
+        std::string bad = validBytes;
+        auto *md = reinterpret_cast<nanovdb::io::MetaData *>(&bad[sizeof(nanovdb::io::Header)]);
+        md->fileSize = uint64_t(-int64_t(sizeof(nanovdb::io::Header) +
+                                         sizeof(nanovdb::io::MetaData) + md->nameSize));
+        std::string err;
+        auto h = tryReadBytes(bad, "other_grid", &err);
+        EXPECT_FALSE(bool(h));
+        EXPECT_FALSE(err.empty());
+    }
+
+    // Zero fileSize must fail cleanly.
+    {
+        std::string bad = validBytes;
+        auto *md = reinterpret_cast<nanovdb::io::MetaData *>(&bad[sizeof(nanovdb::io::Header)]);
+        md->fileSize = 0;
+        std::string err;
+        auto h = tryReadBytes(bad, "other_grid", &err);
+        EXPECT_FALSE(bool(h));
+        EXPECT_FALSE(err.empty());
+    }
+
+    // Huge gridSize (12 GiB) on a tiny stream must fail before allocation.
+    {
+        std::string bad = validBytes.substr(
+            0, sizeof(nanovdb::io::Header) + sizeof(nanovdb::io::MetaData) + 8);
+        auto *hdr = reinterpret_cast<nanovdb::io::Header *>(&bad[0]);
+        hdr->codec = nanovdb::io::Codec::ZIP;
+        auto *md = reinterpret_cast<nanovdb::io::MetaData *>(&bad[sizeof(nanovdb::io::Header)]);
+        md->gridSize = uint64_t(12) << 30;
+        md->fileSize = 16;
+        std::string err;
+        auto h = tryReadBytes(bad, "density", &err);
+        EXPECT_FALSE(bool(h));
+        EXPECT_FALSE(err.empty());
+    }
+
+    // Huge nameSize DoS must fail before allocation.
+    {
+        std::string bad = validBytes.substr(
+            0, sizeof(nanovdb::io::Header) + sizeof(nanovdb::io::MetaData) + 8);
+        auto *md = reinterpret_cast<nanovdb::io::MetaData *>(&bad[sizeof(nanovdb::io::Header)]);
+        md->nameSize = 0x7FFFFFFFu;
+        std::string err;
+        auto h = tryReadBytes(bad, "density", &err);
+        EXPECT_FALSE(bool(h));
+        EXPECT_FALSE(err.empty());
+    }
 }

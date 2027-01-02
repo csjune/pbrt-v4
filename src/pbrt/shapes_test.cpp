@@ -2146,3 +2146,66 @@ TEST(Shape, DiagnosticsUseEffectiveClipAndOrientation) {
     EXPECT_NE(Shape(&cylinder).ToString().find("radius: 2 zMin: -1 zMax: 3"),
               std::string::npos);
 }
+
+TEST(LoopSubdivide, HandlesUnreferencedNonManifoldAndOverflow) {
+    Transform identity;
+    pstd::pmr::monotonic_buffer_resource arena;
+    Allocator alloc(&arena);
+
+    // 1. Unreferenced vertices (startFace == nullptr) must not null-dereference.
+    {
+        std::vector<Point3f> p = {
+            Point3f(99, 99, 99),  // unreferenced vertex 0
+            Point3f(0, 0, 0), Point3f(1, 0, 0), Point3f(0, 1, 0),
+            Point3f(-99, -99, -99),  // unreferenced vertex 4
+        };
+        std::vector<int> idx = {1, 2, 3};
+        TriangleMesh *mesh = LoopSubdivide(&identity, false, 1, idx, p, alloc);
+        ASSERT_NE(mesh, nullptr);
+        EXPECT_EQ(mesh->nTriangles, 4);
+    }
+
+    // 2. Non-manifold edge (3 faces sharing edge (0, 1)) must fail cleanly.
+    {
+        std::vector<Point3f> p = {Point3f(0, 0, 0), Point3f(1, 0, 0),
+                                  Point3f(0, 1, 0), Point3f(0, -1, 0),
+                                  Point3f(0, 0, 1)};
+        std::vector<int> idx = {0, 1, 2, 1, 0, 3, 0, 1, 4};
+        TriangleMesh *mesh = LoopSubdivide(&identity, false, 1, idx, p, alloc);
+        ASSERT_NE(mesh, nullptr);
+        EXPECT_EQ(mesh->nTriangles, 0);
+    }
+
+    // 3. Inconsistently wound shared edge (two faces both traversing 0 -> 1).
+    {
+        std::vector<Point3f> p = {Point3f(0, 0, 0), Point3f(1, 0, 0),
+                                  Point3f(0, 1, 0), Point3f(0, -1, 0)};
+        std::vector<int> idx = {0, 1, 2, 0, 1, 3};
+        TriangleMesh *mesh = LoopSubdivide(&identity, false, 1, idx, p, alloc);
+        ASSERT_NE(mesh, nullptr);
+        EXPECT_EQ(mesh->nTriangles, 0);
+    }
+
+    // 4. Face-count overflow (huge subdivision level) must fail cleanly.
+    {
+        std::vector<Point3f> p = {Point3f(0, 0, 0), Point3f(1, 0, 0), Point3f(0, 1, 0)};
+        std::vector<int> idx = {0, 1, 2};
+        TriangleMesh *mesh = LoopSubdivide(&identity, false, 30, idx, p, alloc);
+        ASSERT_NE(mesh, nullptr);
+        EXPECT_EQ(mesh->nTriangles, 0);
+    }
+
+    // 5. Out-of-bounds vertex index and degenerate triangle must fail cleanly.
+    {
+        std::vector<Point3f> p = {Point3f(0, 0, 0), Point3f(1, 0, 0), Point3f(0, 1, 0)};
+        std::vector<int> oob = {0, 1, 99};
+        TriangleMesh *m1 = LoopSubdivide(&identity, false, 1, oob, p, alloc);
+        ASSERT_NE(m1, nullptr);
+        EXPECT_EQ(m1->nTriangles, 0);
+
+        std::vector<int> deg = {0, 1, 1};
+        TriangleMesh *m2 = LoopSubdivide(&identity, false, 1, deg, p, alloc);
+        ASSERT_NE(m2, nullptr);
+        EXPECT_EQ(m2->nTriangles, 0);
+    }
+}

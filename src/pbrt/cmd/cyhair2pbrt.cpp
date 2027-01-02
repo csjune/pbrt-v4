@@ -39,9 +39,12 @@ THE SOFTWARE.
 // Simple Cyhair loader.
 
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <string>
 #include <vector>
 
 #include <iostream>
@@ -201,11 +204,45 @@ class CyHair {
 
 
 
+static std::string EscapePbrtString(const std::string &s) {
+  std::string out;
+  out.reserve(s.size());
+  for (unsigned char c : s) {
+    if (c < 0x20 || c == 0x7f) continue;
+    if (c == '\\' || c == '"') out.push_back('\\');
+    out.push_back(static_cast<char>(c));
+  }
+  return out;
+}
+
+static bool get_file_size(FILE *fp, uint64_t *out_size) {
+#if defined(_WIN32) && !defined(CPP_ZERO_CRT)
+  if (_fseeki64(fp, 0, SEEK_END) != 0) return false;
+  __int64 end = _ftelli64(fp);
+  if (end < 0 || _fseeki64(fp, 0, SEEK_SET) != 0) return false;
+  *out_size = static_cast<uint64_t>(end);
+  return true;
+#else
+  if (fseeko(fp, 0, SEEK_END) != 0) return false;
+  off_t end = ftello(fp);
+  if (end < 0 || fseeko(fp, 0, SEEK_SET) != 0) return false;
+  *out_size = static_cast<uint64_t>(end);
+  return true;
+#endif
+}
+
 bool CyHair::Load(const char *filename) {
   FILE *fp = fopen(filename, "rb");
   if (!fp) {
     return false;
   }
+
+  uint64_t file_size = 0;
+  if (!get_file_size(fp, &file_size) || file_size < 128) {
+    fclose(fp);
+    return false;
+  }
+  const uint64_t remaining = file_size - 128;
 
   assert(sizeof(CyHairHeader) == 128);
   CyHairHeader header;
@@ -222,7 +259,6 @@ bool CyHair::Load(const char *filename) {
   flags_ = header.flags;
   default_thickness_ = header.default_thickness;
   default_transparency_ = header.default_transparency;
-  default_segments_ = static_cast<int>(header.default_segments);
   default_color_[0] = header.default_color[0];
   default_color_[1] = header.default_color[1];
   default_color_[2] = header.default_color[2];
@@ -242,14 +278,51 @@ bool CyHair::Load(const char *filename) {
     return false;
   }
 
-  if ((default_segments_ < 1) && (!has_segments)) {
-    std::cout << "No valid segment information in CyHair." << std::endl;
+  if (num_strands_ == 0 || total_points_ == 0) {
+    std::cout << "Empty CyHair file." << std::endl;
     fclose(fp);
     return false;
   }
 
-  if (num_strands_ == 0 || total_points_ == 0) {
-    std::cout << "Empty CyHair file." << std::endl;
+  constexpr uint32_t kMaxCyHairCount = 1u << 28;
+  if (num_strands_ > kMaxCyHairCount || total_points_ > kMaxCyHairCount) {
+    std::cout << "CyHair header counts exceed limit." << std::endl;
+    fclose(fp);
+    return false;
+  }
+
+  const uint32_t default_segments_u32 = header.default_segments;
+  if (!has_segments) {
+    if (default_segments_u32 < 1 || default_segments_u32 >= total_points_) {
+      std::cout << "No valid segment information in CyHair." << std::endl;
+      fclose(fp);
+      return false;
+    }
+    const uint64_t min_pts =
+        uint64_t(num_strands_) * (uint64_t(default_segments_u32) + 1);
+    if (min_pts > uint64_t(total_points_)) {
+      std::cout << "CyHair strand count exceeds point count." << std::endl;
+      fclose(fp);
+      return false;
+    }
+    default_segments_ = static_cast<int>(default_segments_u32);
+  } else {
+    default_segments_ = -1;
+  }
+
+  uint64_t required = 0;
+  if (has_segments)
+    required += uint64_t(num_strands_) * sizeof(unsigned short);
+  if (has_points)
+    required += uint64_t(total_points_) * 3 * sizeof(float);
+  if (has_thickness)
+    required += uint64_t(total_points_) * sizeof(float);
+  if (has_transparency)
+    required += uint64_t(total_points_) * sizeof(float);
+  if (has_color)
+    required += uint64_t(total_points_) * 3 * sizeof(float);
+  if (required > remaining) {
+    std::cout << "CyHair payload exceeds file size." << std::endl;
     fclose(fp);
     return false;
   }
@@ -307,14 +380,20 @@ bool CyHair::Load(const char *filename) {
 
   fclose(fp);
 
-  // Build strand offset table.
+  // Build strand offset table using 64-bit arithmetic to avoid overflow/UB.
   strand_offsets_.resize(num_strands_);
-  if (num_strands_ > 0)
-    strand_offsets_[0] = 0;
-  for (size_t i = 1; i < num_strands_; i++) {
-    int num_segments = segments_.empty() ? default_segments_ : segments_[i - 1];
-    strand_offsets_[i] =
-        strand_offsets_[i - 1] + static_cast<unsigned int>(num_segments + 1);
+  uint64_t offset = 0;
+  for (size_t i = 0; i < num_strands_; i++) {
+    strand_offsets_[i] = static_cast<unsigned int>(offset);
+    uint64_t nseg = segments_.empty() ? uint64_t(default_segments_)
+                                      : uint64_t(segments_[i]);
+    uint64_t npts = nseg + 1;
+    if (offset > uint64_t(total_points_) ||
+        npts > uint64_t(total_points_) - offset) {
+      offset = total_points_;
+    } else {
+      offset += npts;
+    }
   }
 
   return true;
@@ -332,10 +411,10 @@ bool CyHair::ToCubicBezierCurves(std::vector<float> *vertices,
   vertices->clear();
   radiuss->clear();
 
-  int num_strands = static_cast<int>(num_strands_);
+  size_t num_strands = num_strands_;
 
-  if ((max_strands > 0) && (max_strands < num_strands)) {
-    num_strands = max_strands;
+  if ((max_strands > 0) && (static_cast<size_t>(max_strands) < num_strands)) {
+    num_strands = static_cast<size_t>(max_strands);
   }
 
   std::cout << "[Hair] Convert first " << num_strands << " strands from "
@@ -470,7 +549,8 @@ int main(int argc, char *argv[]) {
                                     static_cast<double>(points[3 * i + c]) + thickness);
         }
     }
-    fprintf(f, "# Converted from \"%s\" by cyhair2pbrt\n", argv[1]);
+    std::string safeInput = cyhair::EscapePbrtString(argv[1]);
+    fprintf(f, "# Converted from \"%s\" by cyhair2pbrt\n", safeInput.c_str());
     fprintf(f, "# The number of strands = %d. user_thickness = %f\n",
             static_cast<int>(radiuss.size() / 4), static_cast<double>(user_thickness));
     fprintf(f, "# Scene bounds: (%f, %f, %f) - (%f, %f, %f)\n\n\n", bounds[0][0],

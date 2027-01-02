@@ -159,8 +159,14 @@ static bool GzipHeaderCRCMatches(std::string_view member) {
         return uint16_t(uint8_t(member[pos]) | (uint16_t(uint8_t(member[pos + 1])) << 8));
     };
     size_t pos = 10;
-    if (flags & 0x04)  // FEXTRA
-        pos += 2 + read16(pos);
+    if (flags & 0x04) {  // FEXTRA
+        if (pos + 2 > member.size())
+            return false;
+        size_t xlen = read16(pos);
+        if (xlen > member.size() - pos - 2)
+            return false;
+        pos += 2 + xlen;
+    }
     for (unsigned flag : {0x08u, 0x10u}) {  // FNAME, FCOMMENT
         if (flags & flag) {
             size_t end = member.find('\0', pos);
@@ -173,8 +179,9 @@ static bool GzipHeaderCRCMatches(std::string_view member) {
            uint16_t(libdeflate_crc32(0, member.data(), pos)) == read16(pos);
 }
 
-pstd::optional<std::string> detail::DecompressGzip(const std::string &compressed) {
-    if (compressed.size() < 4)
+pstd::optional<std::string> detail::DecompressGzip(const std::string &compressed,
+                                                   size_t maxOutputBytes) {
+    if (compressed.size() < 18 || maxOutputBytes == 0)
         return {};
 
     // The final ISIZE belongs only to the last member and is modulo 2^32.
@@ -186,6 +193,8 @@ pstd::optional<std::string> detail::DecompressGzip(const std::string &compressed
                   (uint32_t(s[3]) << 24);
     if (hint / 32 > compressed.size())
         hint = compressed.size();
+    if (hint > maxOutputBytes)
+        hint = maxOutputBytes;
     std::string output(hint, '\0');
 
     // A libdeflate decompressor can't be used by multiple threads concurrently.
@@ -202,8 +211,13 @@ pstd::optional<std::string> detail::DecompressGzip(const std::string &compressed
             d, compressed.data() + in, compressed.size() - in, output.data() + out,
             output.size() - out, &consumed, &produced);
         if (result == LIBDEFLATE_INSUFFICIENT_SPACE) {
+            if (output.size() >= maxOutputBytes)
+                return {};
             // Retry just this member, preserving the already decoded prefix.
             size_t growth = std::max<size_t>(4096, output.size());
+            size_t maxGrowth = maxOutputBytes - output.size();
+            if (growth > maxGrowth)
+                growth = maxGrowth;
             if (growth > output.max_size() - output.size())
                 return {};
             output.resize(output.size() + growth);

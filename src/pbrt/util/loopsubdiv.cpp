@@ -102,11 +102,16 @@ static Point3f weightBoundary(SDVertex *vert, Float beta);
 // LoopSubdiv Inline Functions
 inline int SDVertex::valence() {
     SDFace *f = startFace;
+    if (!f)
+        return 0;
     if (!boundary) {
         // Compute valence of interior vertex
         int nf = 1;
-        while ((f = f->nextFace(this)) != startFace)
+        while ((f = f->nextFace(this)) != startFace) {
+            if (!f)
+                return nf;
             ++nf;
+        }
         return nf;
     } else {
         // Compute valence of boundary vertex
@@ -135,17 +140,65 @@ inline Float loopGamma(int valence) {
 TriangleMesh *LoopSubdivide(const Transform *renderFromObject, bool reverseOrientation,
                             int nLevels, pstd::span<const int> vertexIndices,
                             pstd::span<const Point3f> p, Allocator alloc) {
-    std::vector<SDVertex *> vertices;
+    auto emptyMesh = [&]() {
+        return alloc.new_object<TriangleMesh>(
+            *renderFromObject, reverseOrientation, std::vector<int>(),
+            std::vector<Point3f>(), std::vector<Vector3f>(), std::vector<Normal3f>(),
+            std::vector<Point2f>(), std::vector<int>(), alloc);
+    };
+
+    if (nLevels < 0) {
+        Error("LoopSubdivide: negative subdivision level %d.", nLevels);
+        return emptyMesh();
+    }
+
+    size_t nFaces = vertexIndices.size() / 3;
+    if (nFaces == 0)
+        return emptyMesh();
+
+    // Guard face-count overflow (TriangleMesh uses int-indexed 3*nTriangles buffers).
+    constexpr size_t kMaxSubdivFaces = 1u << 26;
+    size_t finalFaces = nFaces;
+    for (int lvl = 0; lvl < nLevels; ++lvl) {
+        if (finalFaces > kMaxSubdivFaces / 4) {
+            Error("LoopSubdivide: subdivision level %d with %zu input faces exceeds "
+                  "maximum face count.",
+                  nLevels, nFaces);
+            return emptyMesh();
+        }
+        finalFaces *= 4;
+    }
+
+    // Validate vertex indices and reject degenerate triangles before building topology.
+    const int *vpCheck = vertexIndices.data();
+    for (size_t i = 0; i < nFaces; ++i, vpCheck += 3) {
+        for (int j = 0; j < 3; ++j) {
+            if (vpCheck[j] < 0 || size_t(vpCheck[j]) >= p.size()) {
+                Error("LoopSubdivide: vertex index %d out of bounds [0, %zu).",
+                      vpCheck[j], p.size());
+                return emptyMesh();
+            }
+        }
+        if (vpCheck[0] == vpCheck[1] || vpCheck[1] == vpCheck[2] ||
+            vpCheck[0] == vpCheck[2]) {
+            Error("LoopSubdivide: degenerate triangle (%d, %d, %d).", vpCheck[0],
+                  vpCheck[1], vpCheck[2]);
+            return emptyMesh();
+        }
+    }
+
+    std::vector<SDVertex *> allVertices;
     std::vector<SDFace *> faces;
     // Allocate _LoopSubdiv_ vertices and faces
     std::unique_ptr<SDVertex[]> verts = std::make_unique<SDVertex[]>(p.size());
-    for (int i = 0; i < p.size(); ++i) {
+    allVertices.reserve(p.size());
+    for (size_t i = 0; i < p.size(); ++i) {
         verts[i] = SDVertex(p[i]);
-        vertices.push_back(&verts[i]);
+        allVertices.push_back(&verts[i]);
     }
-    size_t nFaces = vertexIndices.size() / 3;
     std::unique_ptr<SDFace[]> fs = std::make_unique<SDFace[]>(nFaces);
-    for (int i = 0; i < nFaces; ++i)
+    faces.reserve(nFaces);
+    for (size_t i = 0; i < nFaces; ++i)
         faces.push_back(&fs[i]);
 
     // Set face to vertex pointers
@@ -153,41 +206,63 @@ TriangleMesh *LoopSubdivide(const Transform *renderFromObject, bool reverseOrien
     for (size_t i = 0; i < nFaces; ++i, vp += 3) {
         SDFace *f = faces[i];
         for (int j = 0; j < 3; ++j) {
-            SDVertex *v = vertices[vp[j]];
+            SDVertex *v = allVertices[vp[j]];
             f->v[j] = v;
             v->startFace = f;
         }
     }
 
-    // Set neighbor pointers in _faces_
-    std::set<SDEdge> edges;
-    for (int i = 0; i < nFaces; ++i) {
+    // Drop unreferenced vertices so startFace is guaranteed non-null for every vertex.
+    std::vector<SDVertex *> vertices;
+    vertices.reserve(allVertices.size());
+    for (SDVertex *v : allVertices) {
+        if (v->startFace != nullptr)
+            vertices.push_back(v);
+    }
+
+    // Set neighbor pointers in _faces_ while rejecting non-manifold / inconsistent edges.
+    struct EdgeInfo {
+        SDFace *f0 = nullptr;
+        int f0edgeNum = -1;
+        SDVertex *dirV0 = nullptr;
+        int count = 0;
+    };
+    std::map<SDEdge, EdgeInfo> edges;
+    for (size_t i = 0; i < nFaces; ++i) {
         SDFace *f = faces[i];
         for (int edgeNum = 0; edgeNum < 3; ++edgeNum) {
             // Update neighbor pointer for _edgeNum_
             int v0 = edgeNum, v1 = NEXT(edgeNum);
-            SDEdge e(f->v[v0], f->v[v1]);
-            if (edges.find(e) == edges.end()) {
+            SDVertex *a = f->v[v0], *b = f->v[v1];
+            SDEdge e(a, b);
+            auto it = edges.find(e);
+            if (it == edges.end()) {
                 // Handle new edge
-                e.f[0] = f;
-                e.f0edgeNum = edgeNum;
-                edges.insert(e);
+                edges.emplace(e, EdgeInfo{f, edgeNum, a, 1});
             } else {
-                // Handle previously seen edge
-                e = *edges.find(e);
-                e.f[0]->f[e.f0edgeNum] = f;
-                f->f[edgeNum] = e.f[0];
-                edges.erase(e);
+                // Reject >2 faces per edge or two faces with matching half-edge winding.
+                if (it->second.count >= 2 || it->second.dirV0 == a) {
+                    Error("LoopSubdivide: non-manifold or inconsistently oriented edge "
+                          "detected.");
+                    return emptyMesh();
+                }
+                it->second.f0->f[it->second.f0edgeNum] = f;
+                f->f[edgeNum] = it->second.f0;
+                it->second.count = 2;
             }
         }
     }
 
     // Finish vertex initialization
-    for (size_t i = 0; i < p.size(); ++i) {
-        SDVertex *v = vertices[i];
+    for (SDVertex *v : vertices) {
         SDFace *f = v->startFace;
+        size_t steps = 0;
         do {
             f = f->nextFace(v);
+            if (++steps > nFaces) {
+                Error("LoopSubdivide: non-manifold vertex fan cycle detected.");
+                return emptyMesh();
+            }
         } while ((f != nullptr) && f != v->startFace);
         v->boundary = (f == nullptr);
         if (!v->boundary && v->valence() == 6)

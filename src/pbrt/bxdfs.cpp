@@ -633,10 +633,15 @@ class Tensor {
 
     std::string filename() const { return m_filename; }
 
+    bool valid() const { return m_valid; }
+    const std::string &error() const { return m_error; }
+
   private:
     std::unordered_map<std::string, Field> m_fields;
     std::string m_filename;
-    size_t m_size;
+    size_t m_size = 0;
+    bool m_valid = false;
+    std::string m_error;
 };
 
 static std::ostream &operator<<(std::ostream &os, Tensor::Type value) {
@@ -728,33 +733,53 @@ static size_t type_size(Tensor::Type value) {
     }
 }
 
+static int64_t TensorSeek64(FILE *f, int64_t off, int whence) {
+#if defined(PBRT_IS_WINDOWS) && !defined(CPP_ZERO_CRT)
+    return _fseeki64(f, off, whence);
+#else
+    return fseeko(f, off, whence);
+#endif
+}
+
+static int64_t TensorTell64(FILE *f) {
+#if defined(PBRT_IS_WINDOWS) && !defined(CPP_ZERO_CRT)
+    return _ftelli64(f);
+#else
+    return ftello(f);
+#endif
+}
+
 Tensor::Tensor(const std::string &filename) : m_filename(filename) {
     // Helpful macros to limit error-handling code duplication
 #ifdef ASSERT
 #undef ASSERT
 #endif  // ASSERT
 
-#define ASSERT(cond, msg)                            \
-    do {                                             \
-        if (!(cond)) {                               \
-            fclose(file);                            \
-            ErrorExit("%s: Tensor: " msg, filename); \
-        }                                            \
+#define ASSERT(cond, msg)            \
+    do {                             \
+        if (!(cond)) {               \
+            if (file)                \
+                fclose(file);        \
+            m_error = msg;           \
+            return;                  \
+        }                            \
     } while (0)
 
 #define SAFE_READ(vars, size, count) \
     ASSERT(fread(vars, size, count, file) == (count), "Unable to read " #vars ".")
 
     FILE *file = FOpenRead(filename);
-    if (file == NULL)
-        ErrorExit("%s: unable to open file", filename);
+    if (file == NULL) {
+        m_error = "unable to open file";
+        return;
+    }
 
-    ASSERT(!fseek(file, 0, SEEK_END), "Unable to seek to end of file.");
+    ASSERT(TensorSeek64(file, 0, SEEK_END) == 0, "Unable to seek to end of file.");
 
-    long size = ftell(file);
-    ASSERT(size != -1, "Unable to tell file cursor position.");
+    int64_t size = TensorTell64(file);
+    ASSERT(size >= 0, "Unable to tell file cursor position.");
     m_size = static_cast<size_t>(size);
-    rewind(file);
+    ASSERT(TensorSeek64(file, 0, SEEK_SET) == 0, "Unable to rewind tensor file.");
 
     ASSERT(m_size >= 12 + 2 + 4, "Invalid tensor file: too small, truncated?");
 
@@ -768,6 +793,8 @@ Tensor::Tensor(const std::string &filename) : m_filename(filename) {
            "Invalid tensor file: invalid header.");
     ASSERT(version[0] == 1 && version[1] == 0,
            "Invalid tensor file: unknown file version.");
+    ASSERT(uint64_t(n_fields) <= m_size / 13,
+           "Invalid tensor file: field count exceeds file size.");
 
     for (uint32_t i = 0; i < n_fields; ++i) {
         uint8_t dtype;
@@ -776,30 +803,42 @@ Tensor::Tensor(const std::string &filename) : m_filename(filename) {
 
         SAFE_READ(&name_length, sizeof(name_length), 1);
         std::string name(name_length, '\0');
-        SAFE_READ((char *)name.data(), 1, name_length);
+        if (name_length > 0)
+            SAFE_READ((char *)name.data(), 1, name_length);
         SAFE_READ(&ndim, sizeof(ndim), 1);
         SAFE_READ(&dtype, sizeof(dtype), 1);
         SAFE_READ(&offset, sizeof(offset), 1);
         ASSERT(dtype != Invalid && dtype <= Float64,
                "Invalid tensor file: unknown type.");
+        ASSERT(ndim > 0 && ndim <= 16,
+               "Invalid tensor file: invalid tensor rank.");
 
         std::vector<size_t> shape(ndim);
-        size_t total_size = type_size((Type)dtype);  // no need to check here, line 43
-                                                     // already removes invalid types
+        uint64_t total_size = type_size((Type)dtype);
+        ASSERT(total_size > 0, "Invalid tensor file: invalid element size.");
         for (size_t j = 0; j < (size_t)ndim; ++j) {
             uint64_t size_value;
             SAFE_READ(&size_value, sizeof(size_value), 1);
+            ASSERT(size_value > 0, "Invalid tensor file: zero dimension.");
+            ASSERT(size_value <= uint64_t(m_size) / total_size,
+                   "Invalid tensor file: tensor size overflow or exceeds file size.");
             shape[j] = (size_t)size_value;
-            total_size *= shape[j];
+            total_size *= size_value;
         }
 
-        auto data = std::unique_ptr<uint8_t[]>(new uint8_t[total_size]);
+        ASSERT(offset <= uint64_t(m_size) && total_size <= uint64_t(m_size) - offset,
+               "Invalid tensor file: field data out of bounds.");
+        ASSERT(offset <= uint64_t(std::numeric_limits<int64_t>::max()),
+               "Invalid tensor file: offset exceeds 64-bit seek range.");
 
-        long cur_pos = ftell(file);
-        ASSERT(cur_pos != -1, "Unable to tell current cursor position.");
-        ASSERT(fseek(file, offset, SEEK_SET) != -1, "Unable to seek to tensor offset.");
-        SAFE_READ(data.get(), 1, total_size);
-        ASSERT(fseek(file, cur_pos, SEEK_SET) != -1,
+        auto data = std::unique_ptr<uint8_t[]>(new uint8_t[size_t(total_size)]);
+
+        int64_t cur_pos = TensorTell64(file);
+        ASSERT(cur_pos >= 0, "Unable to tell current cursor position.");
+        ASSERT(TensorSeek64(file, static_cast<int64_t>(offset), SEEK_SET) == 0,
+               "Unable to seek to tensor offset.");
+        SAFE_READ(data.get(), 1, size_t(total_size));
+        ASSERT(TensorSeek64(file, cur_pos, SEEK_SET) == 0,
                "Unable to seek back to current position");
 
         m_fields[name] =
@@ -807,6 +846,7 @@ Tensor::Tensor(const std::string &filename) : m_filename(filename) {
     }
 
     fclose(file);
+    m_valid = true;
 
 #undef SAFE_READ
 #undef ASSERT
@@ -863,6 +903,22 @@ STAT_MEMORY_COUNTER("Memory/Measured BRDF data", measuredBRDFBytes);
 
 MeasuredBxDFData *MeasuredBxDFData::Create(const std::string &filename, Allocator alloc) {
     Tensor tf = Tensor(filename);
+    if (!tf.valid()) {
+        Error("%s: Tensor: %s", filename, tf.error());
+        return nullptr;
+    }
+
+    static const char *const requiredFields[] = {
+        "theta_i", "phi_i",     "ndf",         "sigma",       "vndf",
+        "spectra", "luminance", "wavelengths", "description", "jacobian",
+    };
+    for (const char *req : requiredFields) {
+        if (!tf.has_field(req)) {
+            Error("%s: missing required BRDF field \"%s\"", filename, req);
+            return nullptr;
+        }
+    }
+
     auto &theta_i = tf.field("theta_i");
     auto &phi_i = tf.field("phi_i");
     auto &ndf = tf.field("ndf");
@@ -874,25 +930,36 @@ MeasuredBxDFData *MeasuredBxDFData::Create(const std::string &filename, Allocato
     auto &description = tf.field("description");
     auto &jacobian = tf.field("jacobian");
 
+    auto positiveIntDim = [](size_t d) {
+        return d > 0 && d <= size_t(std::numeric_limits<int>::max());
+    };
+
     if (!(description.shape.size() == 1 && description.dtype == Tensor::UInt8 &&
 
           theta_i.shape.size() == 1 && theta_i.dtype == Tensor::Float32 &&
+          positiveIntDim(theta_i.shape[0]) &&
 
           phi_i.shape.size() == 1 && phi_i.dtype == Tensor::Float32 &&
+          positiveIntDim(phi_i.shape[0]) &&
 
           wavelengths.shape.size() == 1 && wavelengths.dtype == Tensor::Float32 &&
+          positiveIntDim(wavelengths.shape[0]) &&
 
           ndf.shape.size() == 2 && ndf.dtype == Tensor::Float32 &&
+          positiveIntDim(ndf.shape[0]) && positiveIntDim(ndf.shape[1]) &&
 
           sigma.shape.size() == 2 && sigma.dtype == Tensor::Float32 &&
+          positiveIntDim(sigma.shape[0]) && positiveIntDim(sigma.shape[1]) &&
 
           vndf.shape.size() == 4 && vndf.dtype == Tensor::Float32 &&
           vndf.shape[0] == phi_i.shape[0] && vndf.shape[1] == theta_i.shape[0] &&
+          positiveIntDim(vndf.shape[2]) && positiveIntDim(vndf.shape[3]) &&
 
           luminance.shape.size() == 4 && luminance.dtype == Tensor::Float32 &&
           luminance.shape[0] == phi_i.shape[0] &&
           luminance.shape[1] == theta_i.shape[0] &&
           luminance.shape[2] == luminance.shape[3] &&
+          positiveIntDim(luminance.shape[2]) &&
 
           spectra.dtype == Tensor::Float32 && spectra.shape.size() == 5 &&
           spectra.shape[0] == phi_i.shape[0] && spectra.shape[1] == theta_i.shape[0] &&
@@ -908,17 +975,24 @@ MeasuredBxDFData *MeasuredBxDFData::Create(const std::string &filename, Allocato
         return nullptr;
     }
 
+    bool isotropic = phi_i.shape[0] <= 2;
+    if (!isotropic) {
+        float *phi_i_data = (float *)phi_i.data.get();
+        float span = phi_i_data[phi_i.shape[0] - 1] - phi_i_data[0];
+        if (!(span > 0)) {
+            Error("%s: invalid phi_i range (%f)", filename, span);
+            return nullptr;
+        }
+        int reduction = (int)std::rint((2 * Pi) / span);
+        if (reduction != 1) {
+            Error("%s: reduction %d (!= 1) not supported", filename, reduction);
+            return nullptr;
+        }
+    }
+
     MeasuredBxDFData *brdf = alloc.new_object<MeasuredBxDFData>(alloc);
     brdf->filename = filename;
-    brdf->isotropic = phi_i.shape[0] <= 2;
-
-    if (!brdf->isotropic) {
-        float *phi_i_data = (float *)phi_i.data.get();
-        int reduction =
-            (int)std::rint((2 * Pi) / (phi_i_data[phi_i.shape[0] - 1] - phi_i_data[0]));
-        if (reduction != 1)
-            ErrorExit("%s: reduction %d (!= 1) not supported", filename, reduction);
-    }
+    brdf->isotropic = isotropic;
 
     /* Construct NDF interpolant data structure */
     brdf->ndf = PiecewiseLinear2D<0>(alloc, (float *)ndf.data.get(), ndf.shape[1],

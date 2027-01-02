@@ -20,6 +20,7 @@
 #include <nanovdb/NanoVDB.h>
 #define NANOVDB_USE_ZIP 1
 #include <nanovdb/util/IO.h>
+#include <pbrt/util/nanovdb_validate.h>
 
 #include <algorithm>
 #include <cmath>
@@ -512,15 +513,17 @@ static nanovdb::GridHandle<Buffer> readGrid(const std::string &filename,
                                             const std::string &gridName,
                                             const FileLoc *loc, Allocator alloc) {
     NanoVDBBuffer buf(alloc);
-    nanovdb::GridHandle<Buffer> grid;
-    try {
-        grid =
-            nanovdb::io::readGrid<Buffer>(filename, gridName, 0 /* not verbose */, buf);
-    } catch (const std::exception &e) {
-        ErrorExit("nanovdb: %s: %s", filename, e.what());
-    }
+    std::string err;
+    nanovdb::GridHandle<Buffer> grid =
+        nanovdb_safe::tryReadGrid<Buffer>(filename, gridName, &err, buf);
+    if (!err.empty())
+        ErrorExit(loc, "nanovdb: %s: %s", filename, err);
 
     if (grid) {
+        const char *validErr = nullptr;
+        if (!nanovdb_safe::validateGridBuffer<float>(grid.data(), grid.size(), &validErr))
+            ErrorExit(loc, "%s: \"%s\": invalid NanoVDB float grid (%s)", filename,
+                      gridName, validErr ? validErr : "corrupt structure");
         if (!grid.gridMetaData()->isFogVolume() && !grid.gridMetaData()->isUnknown())
             ErrorExit(loc, "%s: \"%s\" isn't a FogVolume grid?", filename, gridName);
 
@@ -547,7 +550,14 @@ NanoVDBMedium::NanoVDBMedium(const Transform &renderFromMedium, Spectrum sigma_a
       LeScale(LeScale),
       temperatureOffset(temperatureOffset),
       temperatureScale(temperatureScale) {
-    densityFloatGrid = densityGrid.grid<float>();
+    const char *validErr = nullptr;
+    if (!nanovdb_safe::validateGridBuffer<float>(densityGrid.data(), densityGrid.size(),
+                                                 &validErr))
+        ErrorExit("NanoVDBMedium: invalid density grid (%s)",
+                  validErr ? validErr : "corrupt structure");
+    densityFloatGrid = nanovdb_safe::safeGetGrid<float>(densityGrid);
+    if (!densityFloatGrid)
+        ErrorExit("NanoVDBMedium: density grid does not contain float values");
 
     sigma_a_spec.Scale(sigmaScale);
     sigma_s_spec.Scale(sigmaScale);
@@ -557,7 +567,13 @@ NanoVDBMedium::NanoVDBMedium(const Transform &renderFromMedium, Spectrum sigma_a
                       Point3f(bbox.max()[0], bbox.max()[1], bbox.max()[2]));
 
     if (temperatureGrid) {
-        temperatureFloatGrid = temperatureGrid.grid<float>();
+        if (!nanovdb_safe::validateGridBuffer<float>(temperatureGrid.data(),
+                                                     temperatureGrid.size(), &validErr))
+            ErrorExit("NanoVDBMedium: invalid temperature grid (%s)",
+                      validErr ? validErr : "corrupt structure");
+        temperatureFloatGrid = nanovdb_safe::safeGetGrid<float>(temperatureGrid);
+        if (!temperatureFloatGrid)
+            ErrorExit("NanoVDBMedium: temperature grid does not contain float values");
         float minTemperature, maxTemperature;
         temperatureFloatGrid->tree().extrema(minTemperature, maxTemperature);
         LOG_VERBOSE("Max temperature: %f", maxTemperature);

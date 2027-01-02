@@ -228,4 +228,31 @@ TEST(File, GzipOptionalHeaderAndIndependentHistory) {
     ExpectInvalidGzip(member + dependent);
     ExpectInvalidGzip(member + dependent + gzip.empty);
 }
+
+TEST(File, GzipRejectsShortInputsAndEnforcesSizeBound) {
+    GzipMembers gzip;
+    // 0-4 byte inputs must fail cleanly without aborting.
+    for (const std::string &shortIn :
+         {std::string(""), std::string("a"), std::string("\x1f\x8b", 2),
+          std::string("\x1f\x8b\x08", 3), std::string("\x1f\x8b\x08\x00", 4)}) {
+        EXPECT_FALSE(detail::DecompressGzip(shortIn).has_value());
+    }
+
+    // Enforce output size bound on single and concatenated members.
+    EXPECT_FALSE(detail::DecompressGzip(gzip.large, 4096).has_value());
+    EXPECT_FALSE(detail::DecompressGzip(gzip.world + gzip.large, 4096).has_value());
+    EXPECT_FALSE(detail::DecompressGzip(gzip.world, 4).has_value());
+    auto okWorld = detail::DecompressGzip(gzip.world, 5);
+    ASSERT_TRUE(okWorld.has_value());
+    EXPECT_EQ(*okWorld, "World");
+
+    EXPECT_FALSE(detail::DecompressGzip(gzip.world + gzip.begin, 9).has_value());
+    auto okConcat = detail::DecompressGzip(gzip.world + gzip.begin, 10);
+    ASSERT_TRUE(okConcat.has_value());
+    EXPECT_EQ(*okConcat, "WorldBegin");
+
+    auto okLarge = detail::DecompressGzip(gzip.large, 80000);
+    ASSERT_TRUE(okLarge.has_value());
+    EXPECT_EQ(okLarge->size(), 80000u);
+}
 }  // namespace

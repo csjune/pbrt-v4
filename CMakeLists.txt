@@ -701,6 +701,7 @@ SET (PBRT_UTIL_SOURCE_HEADERS
   src/pbrt/util/memory.h
   src/pbrt/util/mesh.h
   src/pbrt/util/mipmap.h
+  src/pbrt/util/nanovdb_validate.h
   src/pbrt/util/noise.h
   src/pbrt/util/parallel.h
   src/pbrt/util/pmj02tables.h

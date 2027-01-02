@@ -13,26 +13,42 @@
 #include <nanovdb/util/IO.h>
 #include <nanovdb/util/GridHandle.h>
 #include <nanovdb/util/SampleFromVoxels.h>
+#include <pbrt/util/nanovdb_validate.h>
 
 #include <stdio.h>
 #include <vector>
 
 using namespace pbrt;
 
+static std::string EscapePbrtString(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if (c < 0x20 || c == 0x7f)
+            continue;
+        if (c == '\\' || c == '"')
+            out.push_back('\\');
+        out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+
 template <typename Buffer>
 static nanovdb::GridHandle<Buffer> readGrid(const std::string &filename,
                                             const std::string &gridName,
                                             Allocator alloc) {
     NanoVDBBuffer buf(alloc);
-    nanovdb::GridHandle<Buffer> grid;
-    try {
-        grid =
-            nanovdb::io::readGrid<Buffer>(filename, gridName, 0 /* not verbose */, buf);
-    } catch (const std::exception &e) {
-        ErrorExit("nanovdb: %s: %s", filename, e.what());
-    }
+    std::string err;
+    nanovdb::GridHandle<Buffer> grid =
+        nanovdb_safe::tryReadGrid<Buffer>(filename, gridName, &err, buf);
+    if (!err.empty())
+        ErrorExit("nanovdb: %s: %s", filename, err);
 
     if (grid) {
+        const char *validErr = nullptr;
+        if (!nanovdb_safe::validateGridBuffer<float>(grid.data(), grid.size(), &validErr))
+            ErrorExit("%s: \"%s\": invalid NanoVDB float grid (%s)", filename, gridName,
+                      validErr ? validErr : "corrupt structure");
         if (!grid.gridMetaData()->isFogVolume() && !grid.gridMetaData()->isUnknown())
             ErrorExit("%s: \"%s\" isn't a FogVolume grid?", filename, gridName);
 
@@ -95,7 +111,7 @@ int main(int argc, char *argv[]) {
         readGrid<NanoVDBBuffer>(filename, grid, alloc);
     if (!nanoGrid)
         ErrorExit("%s: didn't find \"%s\" grid.", filename, grid);
-    const nanovdb::FloatGrid *floatGrid = nanoGrid.grid<float>();
+    const nanovdb::FloatGrid *floatGrid = nanovdb_safe::safeGetGrid<float>(nanoGrid);
     if (!floatGrid)
         ErrorExit("%s: \"%s\" grid does not contain float values.", filename, grid);
 
@@ -116,6 +132,11 @@ int main(int argc, char *argv[]) {
     int64_t nx = (1 + x1 - x0 + step - 1) / step;
     int64_t ny = (1 + y1 - y0 + step - 1) / step;
     int64_t nz = (1 + z1 - z0 + step - 1) / step;
+    constexpr int64_t kMaxOutputVoxels = int64_t(1) << 28;
+    if (nx <= 0 || ny <= 0 || nz <= 0 || nx > kMaxOutputVoxels ||
+        ny > kMaxOutputVoxels / nx || nz > kMaxOutputVoxels / (nx * ny))
+        ErrorExit("%s: grid dimensions (%lld x %lld x %lld) exceed output limit",
+                  filename, (long long)nx, (long long)ny, (long long)nz);
 
     if (step == 1) {
         for (int64_t z = z0; z <= z1; ++z)
@@ -151,7 +172,10 @@ int main(int argc, char *argv[]) {
     printf("\t\"point3 p0\" [ %f %f %f ] \"point3 p1\" [ %f %f %f ]\n",
            bounds.pMin.x, bounds.pMin.y, bounds.pMin.z,
            bounds.pMax.x, bounds.pMax.y, bounds.pMax.z);
-    printf("\t\"float %s\" [\n", grid.c_str());
+    std::string safeGrid = EscapePbrtString(grid);
+    if (safeGrid.empty())
+        ErrorExit("nanovdb2pbrt: --grid name contains no valid printable characters");
+    printf("\t\"float %s\" [\n", safeGrid.c_str());
     for (size_t i = 0; i < values.size(); ++i) {
         Float d = values[i];
         if (d == 0) printf("0 ");
@@ -159,6 +183,7 @@ int main(int argc, char *argv[]) {
         if ((i % 20) == 19) printf("\n");
     }
     printf("]\n");
+    return 0;
 }
 
 
