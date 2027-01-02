@@ -83,10 +83,32 @@ static inline double pm_ldexp(double x, int e) {
     return x * pm_double((uint64_t)(e + 1023) << 52);
 }
 
+#if defined(__clang__) || defined(__GNUC__)
+#define PM_NOINLINE_COLD __attribute__((noinline, cold, unused))
+#define PM_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#elif defined(_MSC_VER)
+#define PM_NOINLINE_COLD __declspec(noinline)
+#define PM_UNLIKELY(x) (x)
+#else
+#define PM_NOINLINE_COLD
+#define PM_UNLIKELY(x) (x)
+#endif
+
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_roundeven) && \
+    (defined(__SSE4_1__) || defined(__AVX__) || defined(__aarch64__))
+#define PM_HAS_HW_ROUNDEVEN 1
+#endif
+#endif
+
 // Round an exactly represented, bounded index to the nearest integer.
 static inline double pm_nearest(double x) {
+#if defined(PM_HAS_HW_ROUNDEVEN)
+    return __builtin_roundeven(x);
+#else
     double bias = pm_copysign(0x1p52, x);
     return (x + bias) - bias;
+#endif
 }
 
 #if !defined(PM_SOFT_FMA) && (defined(__FMA__) || defined(__aarch64__) || defined(__ARM_FEATURE_FMA)) && (defined(__clang__) || defined(__GNUC__))

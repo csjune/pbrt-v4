@@ -73,9 +73,7 @@ Options:
     exit(msg.empty() ? 0 : 1);
 }
 
-int main(int argc, char *argv[]) {
-    std::vector<std::string> args = GetCommandLineArguments(argv);
-
+static int RunNanoVDB2PBRT(const std::vector<std::string> &args) {
     auto onError = [](const std::string &err) {
         usage(err);
         exit(1);
@@ -184,6 +182,10 @@ int main(int argc, char *argv[]) {
     }
     printf("]\n");
     return 0;
+}
+
+int main(int argc, char *argv[]) {
+    return RunNanoVDB2PBRT(GetCommandLineArguments(argv));
 }
 
 

@@ -10,6 +10,10 @@ typedef struct {
     PbrtDD s, c;
 } PmPhase;
 
+typedef struct {
+    double s, c;
+} PmSinCos64;
+
 static inline uint32_t pm_trig_word(const uint32_t *words, int bit) {
     int i = bit >> 5;
     uint64_t pair = words[i] | ((uint64_t)words[i + 1] << 32);
@@ -19,7 +23,7 @@ static inline uint32_t pm_trig_word(const uint32_t *words, int bit) {
 // Payne-Hanek reduction for large positive x and near multiples of pi/2.
 // Multiply the 53-bit significand by floor(2^1280 * 2/pi). The quadrant
 // and 192 fractional bits are well inside the product even at DBL_MAX.
-static PbrtDD pm_reduce_large(double x, int *q) {
+PM_NOINLINE_COLD static PbrtDD pm_reduce_large(double x, int *q) {
     uint64_t u = pm_bits(x);
     int exp = (int)(u >> 52) - 1023;
     uint64_t m = (u & 0xfffffffffffffULL) | (1ULL << 52);
@@ -45,22 +49,6 @@ static PbrtDD pm_reduce_large(double x, int *q) {
         r = pm_dd(r.hi * 0x1p-32, r.lo * 0x1p-32);
     }
     return pm_mul(up ? pm_neg(r) : r, pm_half_pi);
-}
-
-static inline PbrtDD pm_reduce_phase(double x, int *q) {
-    if (x <= 0x1.921fb54442d18p-1) {
-        *q = 0;
-        return pm_dd(x, 0);
-    }
-    if (x >= 0x1p18)
-        return pm_reduce_large(x, q);
-    // The first two products are exact, including the first subtraction.
-    double k = pm_nearest(x * 0x1.45f306dc9c883p-1);
-    *q = (int)k & 3;
-    PbrtDD r = pm_sum(x - k * pm_split_pi[0], -k * pm_split_pi[1]);
-    if (pm_abs(r.hi) < 0x1p-15)
-        return pm_reduce_large(x, q);
-    return pm_fast_sum(r.hi, r.lo - k * pm_split_pi[2]);
 }
 
 static inline PmPhase pm_rotate(PmPhase p, int q) {
@@ -101,7 +89,7 @@ static inline PmPhase pm_phase64(PbrtDD a, int q) {
 
 // Reevaluate near a rounding boundary, including the series tails and
 // the angle addition in extended precision.
-static PmPhase pm_phase_precise(double x) {
+PM_NOINLINE_COLD static PmPhase pm_phase_precise(double x) {
     int q = 0;
     PbrtDD a = x <= 0x1.921fb54442d18p-1 ? pm_dd(x, 0) : pm_reduce_large(x, &q);
     int k = (int)pm_nearest(a.hi * 128);
@@ -121,44 +109,137 @@ static PmPhase pm_phase_precise(double x) {
     return pm_rotate(result, q);
 }
 
-static inline double pm_trig64(double x, int which) {
+PM_NOINLINE_COLD static double pm_trig64_precise(double x, int which) {
+    PmPhase p = pm_phase_precise(pm_abs(x));
+    PbrtDD y = which == 0 ? p.s : (which == 1 ? p.c : pm_div(p.s, p.c));
+    return which != 1 && x < 0 ? -y.hi : y.hi;
+}
+
+PM_NOINLINE_COLD static double pm_trig64_large(double x, int which) {
     double ax = pm_abs(x);
-    if (!(ax < pm_inf()))
-        return pm_nan();
-    if (ax < 0x1p-27)
-        return which == 1 ? 1 : x;
     int q;
-    PbrtDD a = pm_reduce_phase(ax, &q);
+    PbrtDD a = pm_reduce_large(ax, &q);
     PmPhase p = pm_phase64(a, q);
     PbrtDD y = which == 0 ? p.s : (which == 1 ? p.c : pm_div(p.s, p.c));
-    // Revisit the last 1/512 ULP on either side of a rounding boundary.
-    if (pm_near_midpoint(y, 0x1p-9)) {
+    if (PM_UNLIKELY(pm_near_midpoint(y, 0x1p-9))) {
         p = pm_phase_precise(ax);
         y = which == 0 ? p.s : (which == 1 ? p.c : pm_div(p.s, p.c));
     }
     return which != 1 && x < 0 ? -y.hi : y.hi;
 }
 
+PM_NOINLINE_COLD static void pm_sincos64_precise(double x, int refine_s, int refine_c,
+                                                 double s, double c,
+                                                 double *out_sin, double *out_cos) {
+    PmPhase p = pm_phase_precise(pm_abs(x));
+    if (refine_s)
+        s = p.s.hi;
+    if (refine_c)
+        c = p.c.hi;
+    *out_sin = x < 0 ? -s : s;
+    *out_cos = c;
+}
+
+PM_NOINLINE_COLD static void pm_sincos64_large(double x, double *out_sin,
+                                               double *out_cos) {
+    double ax = pm_abs(x);
+    int q;
+    PbrtDD a = pm_reduce_large(ax, &q);
+    PmPhase p = pm_phase64(a, q);
+    double s = p.s.hi;
+    double c = p.c.hi;
+    int refine_s = pm_near_midpoint(p.s, 0x1p-9);
+    int refine_c = pm_near_midpoint(p.c, 0x1p-9);
+    if (PM_UNLIKELY(refine_s | refine_c)) {
+        PmPhase pr = pm_phase_precise(ax);
+        if (refine_s)
+            s = pr.s.hi;
+        if (refine_c)
+            c = pr.c.hi;
+    }
+    *out_sin = x < 0 ? -s : s;
+    *out_cos = c;
+}
+
+static inline double pm_trig64(double x, int which) {
+    double ax = pm_abs(x);
+    if (PM_UNLIKELY(!(ax < pm_inf())))
+        return pm_nan();
+    if (PM_UNLIKELY(ax < 0x1p-27))
+        return which == 1 ? 1 : x;
+    int q;
+    PbrtDD a;
+    if (ax <= 0x1.921fb54442d18p-1) {
+        q = 0;
+        a = pm_dd(ax, 0);
+    } else if (PM_UNLIKELY(ax >= 0x1p18)) {
+        return pm_trig64_large(x, which);
+    } else {
+        // The first two products are exact, including the first subtraction.
+        double k = pm_nearest(ax * 0x1.45f306dc9c883p-1);
+        q = (int)k & 3;
+        PbrtDD r = pm_sum(ax - k * pm_split_pi[0], -k * pm_split_pi[1]);
+        if (PM_UNLIKELY(pm_abs(r.hi) < 0x1p-15))
+            return pm_trig64_large(x, which);
+        a = pm_fast_sum(r.hi, r.lo - k * pm_split_pi[2]);
+    }
+    PmPhase p = pm_phase64(a, q);
+    PbrtDD y = which == 0 ? p.s : (which == 1 ? p.c : pm_div(p.s, p.c));
+    // Revisit the last 1/512 ULP on either side of a rounding boundary.
+    if (PM_UNLIKELY(pm_near_midpoint(y, 0x1p-9)))
+        return pm_trig64_precise(x, which);
+    return which != 1 && x < 0 ? -y.hi : y.hi;
+}
+
+static inline void pbrt_sincos64(double x, double *out_sin, double *out_cos) {
+    double ax = pm_abs(x);
+    if (PM_UNLIKELY(!(ax < pm_inf()))) {
+        double n = pm_nan();
+        *out_sin = n;
+        *out_cos = n;
+        return;
+    }
+    if (PM_UNLIKELY(ax < 0x1p-27)) {
+        *out_sin = x;
+        *out_cos = 1.0;
+        return;
+    }
+    int q;
+    PbrtDD a;
+    if (ax <= 0x1.921fb54442d18p-1) {
+        q = 0;
+        a = pm_dd(ax, 0);
+    } else if (PM_UNLIKELY(ax >= 0x1p18)) {
+        pm_sincos64_large(x, out_sin, out_cos);
+        return;
+    } else {
+        double k = pm_nearest(ax * 0x1.45f306dc9c883p-1);
+        q = (int)k & 3;
+        PbrtDD r = pm_sum(ax - k * pm_split_pi[0], -k * pm_split_pi[1]);
+        if (PM_UNLIKELY(pm_abs(r.hi) < 0x1p-15)) {
+            pm_sincos64_large(x, out_sin, out_cos);
+            return;
+        }
+        a = pm_fast_sum(r.hi, r.lo - k * pm_split_pi[2]);
+    }
+    PmPhase p = pm_phase64(a, q);
+    double s = p.s.hi;
+    double c = p.c.hi;
+    int refine_s = pm_near_midpoint(p.s, 0x1p-9);
+    int refine_c = pm_near_midpoint(p.c, 0x1p-9);
+    if (PM_UNLIKELY(refine_s | refine_c)) {
+        pm_sincos64_precise(x, refine_s, refine_c, s, c, out_sin, out_cos);
+        return;
+    }
+    *out_sin = x < 0 ? -s : s;
+    *out_cos = c;
+}
+
 static inline double pbrt_sin64(double x) { return pm_trig64(x, 0); }
 static inline double pbrt_cos64(double x) { return pm_trig64(x, 1); }
 static inline double pbrt_tan64(double x) { return pm_trig64(x, 2); }
 
-static inline float pm_trig32(float x, int which) {
-    double ax = pm_abs(x);
-    if (!(ax < pm_inf()))
-        return (float)pm_nan();
-    if (ax < 0x1p-13)
-        return which == 1 ? 1 : x;
-    int q;
-    double r;
-    if (ax < 0x1p18) {
-        double k = pm_nearest(ax * 0x1.45f306dc9c883p-1);
-        q = (int)k & 3;
-        r = pm_fma(-k, pm_half_pi.hi, ax);
-        r = pm_fma(-k, pm_half_pi.lo, r);
-    } else
-        r = pm_reduce_large(ax, &q).hi;
-
+static inline PmSinCos64 pm_eval32(double r, int q) {
     int i = (int)pm_nearest(r * 128);
     const PbrtDD *t = pm_phases[i < 0 ? -i : i];
     double h = r - i * 0x1p-7, z = h * h;
@@ -171,17 +252,123 @@ static inline float pm_trig32(float x, int which) {
         sy = -sy;
         cy = -cy;
     }
-    double y = which == 0 ? sy : (which == 1 ? cy : sy / cy);
-    // A binary32 midpoint has the low 29 significand bits 100...0.
-    // Recompute a conservative window near it before narrowing.
+    PmSinCos64 res = {sy, cy};
+    return res;
+}
+
+PM_NOINLINE_COLD static float pm_trig32_precise(float x, int which) {
+    PmPhase p = pm_phase_precise(pm_abs(x));
+    float f = pm_float(which == 0 ? p.s : (which == 1 ? p.c : pm_div(p.s, p.c)));
+    return which != 1 && x < 0 ? -f : f;
+}
+
+PM_NOINLINE_COLD static float pm_trig32_large(float x, int which) {
+    double ax = pm_abs(x);
+    int q;
+    double r = pm_reduce_large(ax, &q).hi;
+    PmSinCos64 sc = pm_eval32(r, q);
+    double y = which == 0 ? sc.s : (which == 1 ? sc.c : sc.s / sc.c);
     uint32_t bits = (uint32_t)pm_bits(y) & 0x1fffffff;
     float f;
-    if (bits - (0x10000000u - 128) <= 256) {
+    if (PM_UNLIKELY(bits - (0x10000000u - 128) <= 256)) {
         PmPhase p = pm_phase_precise(ax);
         f = pm_float(which == 0 ? p.s : (which == 1 ? p.c : pm_div(p.s, p.c)));
     } else
         f = (float)y;
     return which != 1 && x < 0 ? -f : f;
+}
+
+PM_NOINLINE_COLD static void pm_sincos32_precise(float x, int refine_s, int refine_c,
+                                                 float fs, float fc,
+                                                 float *out_sin, float *out_cos) {
+    PmPhase p = pm_phase_precise(pm_abs(x));
+    if (refine_s)
+        fs = pm_float(p.s);
+    if (refine_c)
+        fc = pm_float(p.c);
+    *out_sin = x < 0 ? -fs : fs;
+    *out_cos = fc;
+}
+
+PM_NOINLINE_COLD static void pm_sincos32_large(float x, float *out_sin, float *out_cos) {
+    double ax = pm_abs(x);
+    int q;
+    double r = pm_reduce_large(ax, &q).hi;
+    PmSinCos64 sc = pm_eval32(r, q);
+    uint32_t sbits = (uint32_t)pm_bits(sc.s) & 0x1fffffff;
+    uint32_t cbits = (uint32_t)pm_bits(sc.c) & 0x1fffffff;
+    int refine_s = (sbits - (0x10000000u - 128) <= 256);
+    int refine_c = (cbits - (0x10000000u - 128) <= 256);
+    float fs = (float)sc.s;
+    float fc = (float)sc.c;
+    if (PM_UNLIKELY(refine_s | refine_c)) {
+        PmPhase p = pm_phase_precise(ax);
+        if (refine_s)
+            fs = pm_float(p.s);
+        if (refine_c)
+            fc = pm_float(p.c);
+    }
+    *out_sin = x < 0 ? -fs : fs;
+    *out_cos = fc;
+}
+
+static inline float pm_trig32(float x, int which) {
+    double ax = pm_abs(x);
+    if (PM_UNLIKELY(!(ax < pm_inf())))
+        return (float)pm_nan();
+    if (PM_UNLIKELY(ax < 0x1p-13))
+        return which == 1 ? 1 : x;
+    if (PM_UNLIKELY(ax >= 0x1p18))
+        return pm_trig32_large(x, which);
+    double k = pm_nearest(ax * 0x1.45f306dc9c883p-1);
+    int q = (int)k & 3;
+    double r = pm_fma(-k, pm_half_pi.hi, ax);
+    r = pm_fma(-k, pm_half_pi.lo, r);
+    PmSinCos64 sc = pm_eval32(r, q);
+    double y = which == 0 ? sc.s : (which == 1 ? sc.c : sc.s / sc.c);
+    // A binary32 midpoint has the low 29 significand bits 100...0.
+    // Recompute a conservative window near it before narrowing.
+    uint32_t bits = (uint32_t)pm_bits(y) & 0x1fffffff;
+    if (PM_UNLIKELY(bits - (0x10000000u - 128) <= 256))
+        return pm_trig32_precise(x, which);
+    float f = (float)y;
+    return which != 1 && x < 0 ? -f : f;
+}
+
+static inline void pbrt_sincos32(float x, float *out_sin, float *out_cos) {
+    double ax = pm_abs(x);
+    if (PM_UNLIKELY(!(ax < pm_inf()))) {
+        float n = (float)pm_nan();
+        *out_sin = n;
+        *out_cos = n;
+        return;
+    }
+    if (PM_UNLIKELY(ax < 0x1p-13)) {
+        *out_sin = x;
+        *out_cos = 1.0f;
+        return;
+    }
+    if (PM_UNLIKELY(ax >= 0x1p18)) {
+        pm_sincos32_large(x, out_sin, out_cos);
+        return;
+    }
+    double k = pm_nearest(ax * 0x1.45f306dc9c883p-1);
+    int q = (int)k & 3;
+    double r = pm_fma(-k, pm_half_pi.hi, ax);
+    r = pm_fma(-k, pm_half_pi.lo, r);
+    PmSinCos64 sc = pm_eval32(r, q);
+    uint32_t sbits = (uint32_t)pm_bits(sc.s) & 0x1fffffff;
+    uint32_t cbits = (uint32_t)pm_bits(sc.c) & 0x1fffffff;
+    int refine_s = (sbits - (0x10000000u - 128) <= 256);
+    int refine_c = (cbits - (0x10000000u - 128) <= 256);
+    float fs = (float)sc.s;
+    float fc = (float)sc.c;
+    if (PM_UNLIKELY(refine_s | refine_c)) {
+        pm_sincos32_precise(x, refine_s, refine_c, fs, fc, out_sin, out_cos);
+        return;
+    }
+    *out_sin = x < 0 ? -fs : fs;
+    *out_cos = fc;
 }
 
 static inline float pbrt_sin32(float x) { return pm_trig32(x, 0); }

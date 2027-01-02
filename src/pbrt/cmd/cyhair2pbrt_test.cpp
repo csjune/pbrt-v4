@@ -170,14 +170,9 @@ TEST(NanoVDBMedium, NanoVDB2PBRTEscapesGridName) {
     std::string nvdbPath = files.Path("grid.nvdb");
     nanovdb::io::writeGrid(nvdbPath, handle, nanovdb::io::Codec::NONE);
 
-    std::string arg0 = "nanovdb2pbrt";
-    std::string arg1 = "--grid";
-    std::string arg2 = badGrid;
-    std::string arg3 = nvdbPath;
-    char *argv[] = {arg0.data(), arg1.data(), arg2.data(), arg3.data(), nullptr};
     int rc = -1;
     std::string out = files.Capture([&] {
-        rc = PBRTNanoVDB2PBRTMain(4, argv);
+        rc = RunNanoVDB2PBRT({"--grid", badGrid, nvdbPath});
         fflush(stdout);
     });
     EXPECT_EQ(rc, 0);
