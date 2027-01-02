@@ -7,6 +7,7 @@
 #include <pbrt/interaction.h>
 #include <pbrt/paramdict.h>
 #include <pbrt/shapes.h>
+#include <pbrt/util/containers.h>
 #include <pbrt/util/cpumath.h>
 #include <pbrt/util/error.h>
 #include <pbrt/util/log.h>
@@ -538,8 +539,8 @@ pstd::optional<ShapeIntersection> BVHAggregate::Intersect(const Ray &ray,
     Vector3f invDir(1 / ray.d.x, 1 / ray.d.y, 1 / ray.d.z);
     int dirIsNeg[3] = {int(invDir.x < 0), int(invDir.y < 0), int(invDir.z < 0)};
     // Follow ray through BVH nodes to find primitive intersections
-    int toVisitOffset = 0, currentNodeIndex = 0;
-    int nodesToVisit[64];
+    int currentNodeIndex = 0;
+    InlinedVector<int, 64> nodesToVisit;
     int nodesVisited = 0;
     // A triangle can accept t == tMax. Make the initial open box test
     // inclusive, leaving the primitive limit and closest-hit ties intact.
@@ -561,24 +562,26 @@ pstd::optional<ShapeIntersection> BVHAggregate::Intersect(const Ray &ray,
                         boundsLimit = tMax;
                     }
                 }
-                if (toVisitOffset == 0)
+                if (nodesToVisit.empty())
                     break;
-                currentNodeIndex = nodesToVisit[--toVisitOffset];
+                currentNodeIndex = nodesToVisit.back();
+                nodesToVisit.pop_back();
 
             } else {
                 // Put far BVH node on _nodesToVisit_ stack, advance to near node
                 if (dirIsNeg[-node->countOrNegAxis]) {
-                    nodesToVisit[toVisitOffset++] = currentNodeIndex + 1;
+                    nodesToVisit.push_back(currentNodeIndex + 1);
                     currentNodeIndex = node->secondChildOffset;
                 } else {
-                    nodesToVisit[toVisitOffset++] = node->secondChildOffset;
+                    nodesToVisit.push_back(node->secondChildOffset);
                     currentNodeIndex = currentNodeIndex + 1;
                 }
             }
         } else {
-            if (toVisitOffset == 0)
+            if (nodesToVisit.empty())
                 break;
-            currentNodeIndex = nodesToVisit[--toVisitOffset];
+            currentNodeIndex = nodesToVisit.back();
+            nodesToVisit.pop_back();
         }
     }
 
@@ -592,8 +595,8 @@ bool BVHAggregate::IntersectP(const Ray &ray, Float tMax) const {
     Vector3f invDir(1.f / ray.d.x, 1.f / ray.d.y, 1.f / ray.d.z);
     int dirIsNeg[3] = {static_cast<int>(invDir.x < 0), static_cast<int>(invDir.y < 0),
                        static_cast<int>(invDir.z < 0)};
-    int nodesToVisit[64];
-    int toVisitOffset = 0, currentNodeIndex = 0;
+    InlinedVector<int, 64> nodesToVisit;
+    int currentNodeIndex = 0;
     int nodesVisited = 0;
 
     // Let the primitive decide if an endpoint hit occludes the segment.
@@ -610,23 +613,25 @@ bool BVHAggregate::IntersectP(const Ray &ray, Float tMax) const {
                         return true;
                     }
                 }
-                if (toVisitOffset == 0)
+                if (nodesToVisit.empty())
                     break;
-                currentNodeIndex = nodesToVisit[--toVisitOffset];
+                currentNodeIndex = nodesToVisit.back();
+                nodesToVisit.pop_back();
             } else {
                 if (dirIsNeg[-node->countOrNegAxis] != 0) {
                     /// second child first
-                    nodesToVisit[toVisitOffset++] = currentNodeIndex + 1;
+                    nodesToVisit.push_back(currentNodeIndex + 1);
                     currentNodeIndex = node->secondChildOffset;
                 } else {
-                    nodesToVisit[toVisitOffset++] = node->secondChildOffset;
+                    nodesToVisit.push_back(node->secondChildOffset);
                     currentNodeIndex = currentNodeIndex + 1;
                 }
             }
         } else {
-            if (toVisitOffset == 0)
+            if (nodesToVisit.empty())
                 break;
-            currentNodeIndex = nodesToVisit[--toVisitOffset];
+            currentNodeIndex = nodesToVisit.back();
+            nodesToVisit.pop_back();
         }
     }
     bvhNodesVisited += nodesVisited;
@@ -989,9 +994,7 @@ pstd::optional<ShapeIntersection> KdTreeAggregate::Intersect(const Ray &ray,
 
     // Prepare to traverse kd-tree for ray
     Vector3f invDir(1 / ray.d.x, 1 / ray.d.y, 1 / ray.d.z);
-    constexpr int maxToVisit = 64;
-    KdNodeToVisit toVisit[maxToVisit];
-    int toVisitIndex = 0;
+    InlinedVector<KdNodeToVisit, 64> toVisit;
     int nodesVisited = 0;
 
     // Traverse kd-tree nodes in order for ray
@@ -1018,7 +1021,7 @@ pstd::optional<ShapeIntersection> KdTreeAggregate::Intersect(const Ray &ray,
             // full interval for both instead of computing zero times infinity.
             if (ray.d[axis] == 0) {
                 if (ray.o[axis] == node->SplitPos())
-                    toVisit[toVisitIndex++] = {secondChild, tMin, tMax};
+                    toVisit.push_back({secondChild, tMin, tMax});
                 node = firstChild;
                 continue;
             }
@@ -1035,10 +1038,7 @@ pstd::optional<ShapeIntersection> KdTreeAggregate::Intersect(const Ray &ray,
                 node = secondChild;
             else {
                 // Enqueue _secondChild_ in todo list
-                toVisit[toVisitIndex].node = secondChild;
-                toVisit[toVisitIndex].tMin = tSplit;
-                toVisit[toVisitIndex].tMax = tMax;
-                ++toVisitIndex;
+                toVisit.push_back({secondChild, tSplit, tMax});
 
                 node = firstChild;
                 tMax = tSplit;
@@ -1071,13 +1071,13 @@ pstd::optional<ShapeIntersection> KdTreeAggregate::Intersect(const Ray &ray,
 
             // Coplanar siblings share a ray interval. A nearer pending
             // node may follow one that starts beyond the closest hit.
-            while (toVisitIndex > 0 && rayTMax < toVisit[toVisitIndex - 1].tMin)
-                --toVisitIndex;
-            if (toVisitIndex > 0) {
-                --toVisitIndex;
-                node = toVisit[toVisitIndex].node;
-                tMin = toVisit[toVisitIndex].tMin;
-                tMax = toVisit[toVisitIndex].tMax;
+            while (!toVisit.empty() && rayTMax < toVisit.back().tMin)
+                toVisit.pop_back();
+            if (!toVisit.empty()) {
+                node = toVisit.back().node;
+                tMin = toVisit.back().tMin;
+                tMax = toVisit.back().tMax;
+                toVisit.pop_back();
             } else
                 break;
         }
@@ -1094,9 +1094,7 @@ bool KdTreeAggregate::IntersectP(const Ray &ray, Float raytMax) const {
 
     // Prepare to traverse kd-tree for ray
     Vector3f invDir(1 / ray.d.x, 1 / ray.d.y, 1 / ray.d.z);
-    constexpr int maxTodo = 64;
-    KdNodeToVisit toVisit[maxTodo];
-    int toVisitIndex = 0;
+    InlinedVector<KdNodeToVisit, 64> toVisit;
     int nodesVisited = 0;
     const KdTreeNode *node = &nodes[0];
     while (node) {
@@ -1123,11 +1121,11 @@ bool KdTreeAggregate::IntersectP(const Ray &ray, Float raytMax) const {
             }
 
             // Grab next node to process from todo list
-            if (toVisitIndex > 0) {
-                --toVisitIndex;
-                node = toVisit[toVisitIndex].node;
-                tMin = toVisit[toVisitIndex].tMin;
-                tMax = toVisit[toVisitIndex].tMax;
+            if (!toVisit.empty()) {
+                node = toVisit.back().node;
+                tMin = toVisit.back().tMin;
+                tMax = toVisit.back().tMax;
+                toVisit.pop_back();
             } else
                 break;
         } else {
@@ -1150,7 +1148,7 @@ bool KdTreeAggregate::IntersectP(const Ray &ray, Float raytMax) const {
             // full interval for both instead of computing zero times infinity.
             if (ray.d[axis] == 0) {
                 if (ray.o[axis] == node->SplitPos())
-                    toVisit[toVisitIndex++] = {secondChild, tMin, tMax};
+                    toVisit.push_back({secondChild, tMin, tMax});
                 node = firstChild;
                 continue;
             }
@@ -1167,10 +1165,7 @@ bool KdTreeAggregate::IntersectP(const Ray &ray, Float raytMax) const {
                 node = secondChild;
             else {
                 // Enqueue _secondChild_ in todo list
-                toVisit[toVisitIndex].node = secondChild;
-                toVisit[toVisitIndex].tMin = tSplit;
-                toVisit[toVisitIndex].tMax = tMax;
-                ++toVisitIndex;
+                toVisit.push_back({secondChild, tSplit, tMax});
                 node = firstChild;
                 tMax = tSplit;
             }
